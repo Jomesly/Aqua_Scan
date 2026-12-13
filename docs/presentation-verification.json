@@ -1,0 +1,217 @@
+{
+  "checked_at": "2026-11-06",
+  "scope": "Isolated seeded presentation-check data; HTTP API check, not a browser click-through.",
+  "fish": [
+    {
+      "files": "fish5-no-defect",
+      "id": 181,
+      "class": "Healthy",
+      "confidence": 0.9422,
+      "health": "Normal",
+      "seconds_for_two_uploads": 3.97,
+      "sides": [
+        {
+          "side": "A",
+          "accepted": true
+        },
+        {
+          "side": "B",
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "files": "fish1-skin-erosion",
+      "id": 182,
+      "class": "Skin erosion",
+      "confidence": 0.7916,
+      "health": "Refer to technician",
+      "seconds_for_two_uploads": 0.36,
+      "sides": [
+        {
+          "side": "A",
+          "accepted": true
+        },
+        {
+          "side": "B",
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "files": "fish3-red-sores",
+      "id": 183,
+      "class": "Red sores",
+      "confidence": 0.9713,
+      "health": "Refer to technician",
+      "seconds_for_two_uploads": 0.32,
+      "sides": [
+        {
+          "side": "A",
+          "accepted": true
+        },
+        {
+          "side": "B",
+          "accepted": true
+        }
+      ]
+    }
+  ],
+  "system": {
+    "demo": true,
+    "screener": {
+      "name": "yolov8s_best",
+      "available": true,
+      "error": null,
+      "classes": [
+        "Healthy",
+        "Red sores",
+        "Skin erosion"
+      ],
+      "path": "C:\\CodingProjects\\Aqua_Scan\\backend\\models\\yolov8s_best.pt"
+    },
+    "segmentation": "classical (interim)",
+    "demo_accounts": [
+      {
+        "username": "caretaker",
+        "password": "caretaker123",
+        "role": "caretaker"
+      },
+      {
+        "username": "technician",
+        "password": "technician123",
+        "role": "technician"
+      },
+      {
+        "username": "admin",
+        "password": "admin123",
+        "role": "admin"
+      }
+    ]
+  },
+  "seeded_ponds": [
+    {
+      "name": "Pond 1 - Earthen (demo)",
+      "health": "Normal",
+      "readiness": "Ready",
+      "mean_weight_g": 351.43
+    },
+    {
+      "name": "Pond 2 - Earthen (demo)",
+      "health": "Refer to technician",
+      "readiness": "Approaching",
+      "mean_weight_g": 317.44
+    }
+  ],
+  "round_id": 10,
+  "saved_round": {
+    "status": "completed",
+    "health": "Refer to technician",
+    "readiness": "Insufficient data"
+  },
+  "technician_queue_and_save": "passed (simulated review in isolated rehearsal data)",
+  "evaluation": "loaded",
+  "csv_exports": "passed",
+  "board_and_backup_downloads": "passed",
+  "weight_model": {
+    "active": {
+      "id": 1,
+      "label": "Polynomial regression (degree 2) (fitted on demo data)",
+      "kind": "ols",
+      "provisional": false,
+      "terms": [
+        "A",
+        "A2",
+        "LA"
+      ],
+      "range_L": [
+        10.47,
+        30.91
+      ]
+    },
+    "last_fit": {
+      "linear": {
+        "kind": "ols",
+        "terms": [
+          "L",
+          "A"
+        ],
+        "intercept": 58.450705694575916,
+        "coefs": [
+          -12.308805206153615,
+          3.6778557710823527
+        ],
+        "label": "Linear regression (baseline)",
+        "train": {
+          "n": 180,
+          "r2": 0.984,
+          "rmse": 15.238,
+          "mae": 10.81,
+          "mare": 7.66,
+          "mxae": 54.491,
+          "mxre": 38.57
+        },
+        "cv": {
+          "n": 180,
+          "r2": 0.9834,
+          "rmse": 15.552,
+          "mae": 11.231,
+          "mare": 9.04,
+          "mxae": 58.17,
+          "mxre": 59.4
+        },
+        "range_L": [
+          10.47,
+          30.91
+        ]
+      },
+      "poly": {
+        "kind": "ols",
+        "terms": [
+          "A",
+          "A2",
+          "LA"
+        ],
+        "intercept": 21.91585425140619,
+        "coefs": [
+          -1.7097637541262019,
+          -0.008960054081541675,
+          0.17904904257844817
+        ],
+        "label": "Polynomial regression (degree 2)",
+        "train": {
+          "n": 180,
+          "r2": 0.9909,
+          "rmse": 11.53,
+          "mae": 8.077,
+          "mare": 5.34,
+          "mxae": 40.258,
+          "mxre": 35.34
+        },
+        "cv": {
+          "n": 180,
+          "r2": 0.9908,
+          "rmse": 11.551,
+          "mae": 8.166,
+          "mare": 5.81,
+          "mxae": 40.024,
+          "mxre": 44.06
+        },
+        "range_L": [
+          10.47,
+          30.91
+        ]
+      },
+      "selected": "poly",
+      "n": 180,
+      "groups": 2,
+      "cv_scheme": "leave one pond out"
+    },
+    "last_fit_at": 1793978309.2383885,
+    "available_rows": {
+      "real": 0,
+      "including_demo": 180
+    },
+    "min_rows": 10
+  }
+}

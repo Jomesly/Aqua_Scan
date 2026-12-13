@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Camera, ChevronRight, Fish, PencilLine, Stethoscope } from 'lucide-react';
+import { Camera, CheckCircle2, ChevronRight, Fish, PencilLine, Stethoscope, TriangleAlert, Weight } from 'lucide-react';
 import { Empty, LoadError, Loading, Notice, Stat } from '../components/ui';
 import { DemoTag, HealthBadge, ReadinessBadge } from '../components/Status';
 import { useResource } from '../lib/api';
@@ -44,6 +44,30 @@ function PondCard({ item }) {
   );
 }
 
+function Overview({ data }) {
+  const latest = data.ponds.map((p) => p.latest).filter(Boolean);
+  const biomass = latest.reduce((sum, l) => sum + (l.biomass_kg || 0), 0);
+  const ready = latest.filter((l) => l.readiness === 'Ready').length;
+  const flagged = latest.filter((l) => l.health === 'Watch' || l.health === 'Refer to technician').length;
+  const tiles = [
+    { icon: Fish, label: 'Ponds monitored', value: data.ponds.length, foot: `${latest.length} with a completed round` },
+    { icon: Weight, label: 'Standing biomass', value: fmtNum(biomass, 0), unit: 'kg', foot: 'Sum of latest estimates' },
+    { icon: CheckCircle2, label: 'Ready to harvest', value: ready, unit: `of ${data.ponds.length}`, foot: 'All readiness indicators met', tone: ready ? 'good' : '' },
+    { icon: TriangleAlert, label: 'Ponds needing attention', value: flagged, foot: data.review_count ? `${data.review_count} fish waiting for review` : 'Nothing waiting for review', tone: flagged ? 'crit' : '' },
+  ];
+  return (
+    <section className="kpis" aria-label="Farm overview">
+      {tiles.map(({ icon: Icon, label, value, unit, foot, tone }) => (
+        <div key={label} className={`kpi ${tone || ''}`}>
+          <div className="kpi-top"><span>{label}</span><Icon size={18} aria-hidden="true" /></div>
+          <div className="kpi-value">{value}{unit && <small>{unit}</small>}</div>
+          <div className="kpi-foot">{foot}</div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export default function Dashboard() {
   const { user } = useAuth();
   const { data, error, loading, reload } = useResource('/api/dashboard', { interval: 30000 });
@@ -57,7 +81,7 @@ export default function Dashboard() {
       <div className="page-head row-between wrap">
         <div>
           <span className="eyebrow">Dashboard</span>
-          <h1>{greet}</h1>
+          <h1>{greet}, {user.full_name.split(' ')[0]}</h1>
           <p>Latest Health and Harvest readiness status of each pond, from its most recent completed sampling round.</p>
         </div>
         <div className="page-actions">
@@ -69,6 +93,8 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      {data.ponds.length > 0 && <Overview data={data} />}
 
       {!data.screener?.available && (
         <Notice kind="error"><strong>Screening model unavailable.</strong> {data.screener?.error} Fish will be marked “Not screened”.</Notice>
@@ -86,9 +112,12 @@ export default function Dashboard() {
           {can.admin(user) ? 'Add the first pond in Maintenance.' : 'Ask the administrator to add your ponds.'}
         </Empty>
       ) : (
+        <>
+        <h2 className="section-label">Ponds</h2>
         <div className="pond-grid">
           {data.ponds.map((p) => <PondCard key={p.pond.id} item={p} />)}
         </div>
+        </>
       )}
     </div>
   );

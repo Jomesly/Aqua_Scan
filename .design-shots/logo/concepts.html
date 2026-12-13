@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: #f4f7f6; color: #0c201d; padding: 32px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .c { background: #fff; border-radius: 18px; padding: 22px; box-shadow: 0 0 0 1px #e1e8e6; display: grid; gap: 18px; justify-items: start; }
+  .c h2 { margin: 0; font-size: 15px; }
+  .c p { margin: 0; font-size: 12px; color: #4a5f5b; line-height: 1.45; }
+  .big { width: 140px; height: 140px; border-radius: 34px; display: grid; place-items: center; }
+  .tile { display: grid; place-items: center; border-radius: 11px; color: #effcf8;
+    background: radial-gradient(120% 90% at 20% 0%, rgba(255,255,255,.26), transparent 60%), linear-gradient(160deg, #127a72, #08413d);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 6px 14px -6px rgba(8,65,61,.55); }
+  .big.tile { border-radius: 34px; }
+  .row { display: flex; gap: 14px; align-items: center; }
+  .wm { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -0.025em; }
+  .mono { color: #0b5f59; }
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="A" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".55">
+        <path d="M2.5 6.5v-2a2 2 0 0 1 2-2h2M17.5 2.5h2a2 2 0 0 1 2 2v2M21.5 17.5v2a2 2 0 0 1-2 2h-2M6.5 21.5h-2a2 2 0 0 1-2-2v-2"/>
+      </g>
+      <path fill="currentColor" d="M5.2 12.3c.9-3.2 3.9-5 7-4.7 2.1.2 3.6 1.6 4.3 2.9l2.7-2c.5-.3 1 .1.9.6l-.7 3.1.7 3.1c.1.5-.4.9-.9.6l-2.7-2c-.8 1.6-2.4 3-4.6 3.1-3.3.1-6-1.7-6.7-4.7z"/>
+      <path fill="currentColor" d="M8.2 8.6l.9-2.4 1.1 1.3 1-1.8 1 1.6 1.1-1.3.8 2"/>
+      <circle cx="7.9" cy="11.5" r=".95" fill="#f2b84b"/>
+      <path d="M10.1 9.4c-.9 1.6-.9 3.4 0 5" fill="none" stroke="#0a4a45" stroke-width="1" stroke-linecap="round" opacity=".55"/>
+    </symbol>
+    <symbol id="B" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M3.2 12C6.6 6.4 13.8 6.4 17.4 12 13.8 17.6 6.6 17.6 3.2 12z"/>
+      <path fill="currentColor" d="M16.2 12l4.9-4.6c.4-.3.9 0 .9.4v8.4c0 .5-.5.7-.9.4z"/>
+      <path d="M10.6 8.3c-1.5 2.3-1.5 5.1 0 7.4" fill="none" stroke="#0a4a45" stroke-width="1.3" stroke-linecap="round" opacity=".6"/>
+      <circle cx="7.2" cy="11.2" r="1.15" fill="#f2b84b"/>
+    </symbol>
+    <mask id="Cm"><rect width="24" height="24" fill="#fff"/>
+      <rect x="9.3" y="12.6" width="1.6" height="2.6" rx=".8" fill="#000"/>
+      <rect x="11.9" y="11" width="1.6" height="4.4" rx=".8" fill="#000"/>
+      <rect x="14.5" y="9.4" width="1.6" height="5.4" rx=".8" fill="#000"/>
+    </mask>
+    <symbol id="C" viewBox="0 0 24 24">
+      <g mask="url(#Cm)"><path fill="currentColor" d="M2.8 12C6.4 5.9 14.2 5.9 18 12 14.2 18.1 6.4 18.1 2.8 12z"/></g>
+      <path fill="currentColor" d="M16.8 12l4.4-4.2c.4-.3.9 0 .9.4v7.6c0 .5-.5.7-.9.4z"/>
+      <circle cx="6.6" cy="11.3" r="1.1" fill="#f2b84b"/>
+    </symbol>
+    <symbol id="D" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M4.6 10.4c2.6-4.4 8.3-4.6 11.2-.4l3.7-3c.4-.3.9 0 .8.5l-.8 3.7 1.3 3.6c.2.5-.3.8-.7.6l-4-2.2c-3 3.4-8.5 2.9-11.5-2.8z"/>
+      <circle cx="8" cy="9.6" r="1" fill="#f2b84b"/>
+      <path d="M3 17.2c1.5-1.1 3-1.1 4.5 0s3 1.1 4.5 0 3-1.1 4.5 0 3 1.1 4.5 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+      <path d="M6 20.6c1-.7 2-.7 3 0s2 .7 3 0 2-.7 3 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".4"/>
+    </symbol>
+  </defs>
+</svg>
+<div class="grid" id="grid"></div>
+<script>
+const C = [
+  ['A', 'A · On the board', 'A real tilapia shape (deep body, spiny back fin) framed by the four corner markers of the measuring board.'],
+  ['B', 'B · Lens', 'Two arcs meet as one clean fish with a gold eye. The simplest, most app-icon-like mark.'],
+  ['C', 'C · Growth scales', 'The scales are a rising bar chart: fish and data in one mark.'],
+  ['D', 'D · Pond', 'A fish rising over pond ripples. Ties the brand to the outdoor pond.'],
+];
+const u = (id, s) => `<svg width="${s}" height="${s}"><use href="#${id}"/></svg>`;
+document.getElementById('grid').innerHTML = C.map(([id, t, d]) => `<div class="c"><h2>${t}</h2><p>${d}</p>
+  <div class="big tile">${u(id, 96)}</div>
+  <div class="row"><div class="tile" style="width:48px;height:48px;border-radius:14px">${u(id, 32)}</div><div class="tile" style="width:36px;height:36px">${u(id, 22)}</div><div class="tile" style="width:24px;height:24px;border-radius:7px">${u(id, 16)}</div></div>
+  <div class="wm"><div class="tile" style="width:36px;height:36px">${u(id, 22)}</div>Tilapiers</div>
+  <div class="big mono" style="background:#fff;box-shadow:0 0 0 1px #e1e8e6">${u(id, 96)}</div></div>`).join('');
+</script>
+</body></html>

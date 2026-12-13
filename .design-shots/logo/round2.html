@@ -1,0 +1,70 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: #f4f7f6; color: #0c201d; padding: 32px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .c { background: #fff; border-radius: 18px; padding: 22px; box-shadow: 0 0 0 1px #e1e8e6; display: grid; gap: 18px; justify-items: start; }
+  .c h2 { margin: 0; font-size: 15px; }
+  .c p { margin: 0; font-size: 12px; color: #4a5f5b; line-height: 1.45; }
+  .big { width: 160px; height: 160px; display: grid; place-items: center; }
+  .tile { --fg: #f1fbf8; --cut: #0b4f4a; display: grid; place-items: center; border-radius: 11px; color: var(--fg);
+    background: radial-gradient(120% 90% at 20% 0%, rgba(255,255,255,.22), transparent 60%), linear-gradient(160deg, #13807a, #073b37);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 6px 14px -6px rgba(8,65,61,.55); }
+  .big.tile { border-radius: 38px; }
+  .row { display: flex; gap: 14px; align-items: center; }
+  .wm { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -0.025em; }
+  .light { --fg: #0b5f59; --cut: #ffffff; color: var(--fg); background: #fff; box-shadow: 0 0 0 1px #e1e8e6; border-radius: 38px; }
+  .dark { --fg: #e6f5f1; --cut: #0f1b19; color: var(--fg); background: #0f1b19; border-radius: 38px; }
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <g id="tilapia">
+      <path fill="currentColor" d="M13.2 18.1l1.2-2.5 1.2 1.6 1.4-2.6 1.3 1.9 1.5-2.4 1.4 2.1 1.5-2 1.3 2.1c3.6-.7 7.2.9 9 4.1z"/>
+      <path fill="currentColor" d="M23 31.2l3.4 3.4c2.2-1 4-2.8 4.8-5.4z"/>
+      <path fill="currentColor" d="M7 24.6c.8-4.5 5.6-7.6 11.8-7.8 6.2-.2 11.4 2 14.4 5.2l.4 2.4-.4 2.4c-3 3.2-8 5-14 5-6.6 0-11.4-2.8-12.2-7.2z"/>
+      <path fill="currentColor" d="M32.8 21.6c2.4-1.6 5.8-2.4 8-2 1 1.6 1.4 3.2 1.4 4.8s-.4 3.2-1.4 4.8c-2.2.4-5.6-.4-8-2z"/>
+      <path d="M36 21v6.8M38.6 20.2v8.4" stroke="var(--cut)" stroke-width="1.1" stroke-linecap="round" opacity=".5"/>
+      <path d="M14.6 19.4c-1.4 3-1.4 7.2 0 10.2" fill="none" stroke="var(--cut)" stroke-width="1.3" stroke-linecap="round" opacity=".5"/>
+      <path d="M17.4 23.4c5-1 10.2-.8 14.8.4" fill="none" stroke="var(--cut)" stroke-width="1" stroke-linecap="round" opacity=".3"/>
+      <circle cx="10.6" cy="23.3" r="1.7" fill="#f2b84b"/>
+      <circle cx="10.3" cy="23.1" r=".7" fill="var(--cut)"/>
+    </g>
+    <symbol id="E" viewBox="0 0 48 48">
+      <circle cx="24" cy="24" r="20.5" fill="none" stroke="currentColor" stroke-width="2.6" opacity=".18"/>
+      <circle cx="24" cy="24" r="20.5" fill="none" stroke="#f2b84b" stroke-width="2.6" stroke-linecap="round" pathLength="100" stroke-dasharray="68 100" transform="rotate(118 24 24)"/>
+      <g transform="translate(24 24) scale(.8) translate(-24.6 -24.6)"><use href="#tilapia"/></g>
+    </symbol>
+    <symbol id="F" viewBox="0 0 48 48">
+      <g transform="translate(24 24) scale(1.02) translate(-24.6 -24.6)"><use href="#tilapia"/></g>
+    </symbol>
+    <symbol id="G" viewBox="0 0 48 48">
+      <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" opacity=".5">
+        <path d="M5 13V9a4 4 0 0 1 4-4h4M35 5h4a4 4 0 0 1 4 4v4M43 35v4a4 4 0 0 1-4 4h-4M13 43H9a4 4 0 0 1-4-4v-4"/>
+      </g>
+      <path d="M10 38h28" stroke="#f2b84b" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.1 4" />
+      <g transform="translate(24 23.5) scale(.86) translate(-24.6 -24.6)"><use href="#tilapia"/></g>
+    </symbol>
+    <symbol id="H" viewBox="0 0 48 48">
+      <circle cx="21" cy="24" r="17" fill="none" stroke="currentColor" stroke-width="2.6" opacity=".2"/>
+      <circle cx="21" cy="24" r="17" fill="none" stroke="#f2b84b" stroke-width="2.6" stroke-linecap="round" pathLength="100" stroke-dasharray="58 100" transform="rotate(150 21 24)"/>
+      <g transform="translate(23.5 24) scale(.9) translate(-24.6 -24.6)"><use href="#tilapia"/></g>
+    </symbol>
+  </defs>
+</svg>
+<div class="grid" id="grid"></div>
+<script>
+const C = [
+  ['E', 'E · Readiness ring', 'A true Nile tilapia inside a gold progress ring: the pond growing toward harvest size.'],
+  ['F', 'F · Tilapia', 'The same fish on its own, drawn to the species: spiny back fin, barred tail, gold eye.'],
+  ['G', 'G · On the board', 'The tilapia framed by the measuring board corner markers, with a gold ruler line.'],
+  ['H', 'H · Breaking out', 'The tilapia swims out of the gold ring: growth past the target. More motion, more energy.'],
+];
+const u = (id, s) => `<svg width="${s}" height="${s}"><use href="#${id}"/></svg>`;
+document.getElementById('grid').innerHTML = C.map(([id, t, d]) => `<div class="c"><h2>${t}</h2><p>${d}</p>
+  <div class="big tile">${u(id, 120)}</div>
+  <div class="row"><div class="tile" style="width:48px;height:48px;border-radius:14px">${u(id, 38)}</div><div class="tile" style="width:36px;height:36px">${u(id, 28)}</div><div class="tile" style="width:24px;height:24px;border-radius:7px">${u(id, 19)}</div></div>
+  <div class="wm"><div class="tile" style="width:36px;height:36px">${u(id, 28)}</div>Tilapiers</div>
+  <div class="row"><div class="big light" style="width:110px;height:110px">${u(id, 84)}</div><div class="big dark" style="width:110px;height:110px">${u(id, 84)}</div></div></div>`).join('');
+</script>
+</body></html>

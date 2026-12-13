@@ -8,6 +8,7 @@ import Shell, { RoleGate } from './components/Shell';
 import { ToastProvider } from './components/ui';
 import { AuthProvider, can } from './lib/auth';
 import Login from './pages/Login';
+import Landing from './pages/Landing';
 import Dashboard from './pages/Dashboard';
 import Pond from './pages/Pond';
 import NewRound from './pages/NewRound';
@@ -20,6 +21,7 @@ import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 
 const router = createBrowserRouter([
+  { path: '/welcome', element: <Landing /> },
   { path: '/login', element: <Login /> },
   {
     path: '/',

@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { LogIn, Scale, ShieldCheck, Sprout } from 'lucide-react';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, LogIn, Scale, ShieldCheck, Sprout } from 'lucide-react';
 import { FishMark, ThemeToggle } from '../components/Shell';
 import { Button, Field, Notice } from '../components/ui';
 import { ROLE_LABEL, useAuth } from '../lib/auth';
@@ -34,7 +34,7 @@ export default function Login() {
     <div className="login-wrap">
       <aside className="login-panel" aria-label="About Tilapiers">
         <div className="login-panel-brand">
-          <span className="brand-mark lg"><FishMark size={30} /></span>
+          <span className="brand-mark lg"><FishMark size={46} /></span>
           <span>Tilapiers</span>
         </div>
         <div className="login-panel-copy">
@@ -48,10 +48,11 @@ export default function Login() {
         <p className="login-panel-foot">College of Computer Studies · Technological Institute of the Philippines, in cooperation with BFAR</p>
       </aside>
       <main className="login-main">
+        <Link to="/welcome" className="back-link login-back"><ArrowLeft size={16} aria-hidden="true" />Product overview</Link>
         <div className="login-theme"><ThemeToggle /></div>
         <div className="login-card">
           <div className="login-brand">
-            <span className="brand-mark lg"><FishMark size={30} /></span>
+            <span className="brand-mark lg"><FishMark size={46} /></span>
             <span>Tilapiers</span>
           </div>
           <div>
