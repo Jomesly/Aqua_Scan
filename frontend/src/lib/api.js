@@ -8,6 +8,7 @@ export class ApiError extends Error {
 }
 
 async function request(method, path, body, isForm = false) {
+  /** @type {RequestInit & { headers: Record<string, string> }} */
   const init = { method, cache: 'no-store', headers: {} };
   if (body !== undefined) {
     if (isForm) init.body = body;

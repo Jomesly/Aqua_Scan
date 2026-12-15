@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  BookOpen, Camera, CircleHelp, ClipboardCheck, FlaskConical, Info, LayoutDashboard, LogOut, Moon,
-  Plus, Stethoscope, Sun, UserRound, Wrench,
+  BookOpen, Camera, CircleHelp, ClipboardCheck, Info, LayoutDashboard, LogOut, Moon,
+  Settings, Sun, UserRound, Waves,
 } from 'lucide-react';
-import { useResource } from '../lib/api';
-import { can, ROLE_LABEL, useAuth } from '../lib/auth';
-import { Loading } from './ui';
+import { useAuth } from '../lib/auth';
+import { ActionMenu, Loading } from './ui';
 
 /** Brand mark: a Nile tilapia (spiny back fin, barred tail) inside a gold ring that fills toward harvest size. */
 export function FishMark({ size = 34 }) {
@@ -30,12 +29,17 @@ export function FishMark({ size = 34 }) {
   );
 }
 
-export function ThemeToggle() {
+function useTheme() {
   const [theme, setTheme] = useState(() => document.documentElement.getAttribute('data-theme') || 'light');
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try { localStorage.setItem('theme', theme); } catch { /* private mode */ }
   }, [theme]);
+  return [theme, setTheme];
+}
+
+export function ThemeToggle() {
+  const [theme, setTheme] = useTheme();
   const next = theme === 'dark' ? 'light' : 'dark';
   return (
     <button type="button" className="btn ghost icon" onClick={() => setTheme(next)} aria-label={`Switch to ${next} theme`}>
@@ -44,34 +48,63 @@ export function ThemeToggle() {
   );
 }
 
-function navFor(user) {
-  const items = [{ to: '/', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, end: true }];
-  if (can.sample(user)) items.push({ to: '/sample', label: 'Sample', icon: Camera });
-  if (can.review(user)) items.push({ to: '/review', label: 'Review', icon: Stethoscope, badge: true });
-  if (can.evaluate(user)) items.push({ to: '/evaluation', label: 'Evaluation', short: 'Results', icon: FlaskConical });
-  if (can.admin(user)) items.push({ to: '/maintenance', label: 'Maintenance', short: 'Manage', icon: Wrench });
-  if (user.role === 'caretaker') items.push({ to: '/faqs', label: 'FAQs', icon: CircleHelp });
-  return items;
-}
+const NAV = [
+  { to: '/', label: 'Home', icon: LayoutDashboard, end: true },
+  { to: '/sample', label: 'Scan', icon: Camera },
+  { to: '/ponds', label: 'Ponds', icon: Waves },
+  { to: '/settings', label: 'Settings', icon: Settings },
+];
 
 const PAGE_TITLES = [
-  ['/ponds/', 'Pond'], ['/rounds/', 'Sampling round'], ['/sample', 'New sampling round'], ['/review', 'Review queue'],
-  ['/evaluation', 'Evaluation'], ['/maintenance', 'Maintenance'], ['/faqs', 'FAQs'], ['/about', 'About Us'],
+  ['/ponds/', 'Pond'], ['/ponds', 'Ponds'], ['/rounds/', 'Sampling round'], ['/sample', 'New sampling round'],
+  ['/evaluation', 'Results & accuracy'], ['/settings', 'Settings'], ['/faqs', 'FAQs'], ['/about', 'About Us'],
   ['/profile', 'Profile'],
 ];
-const pageTitle = (path) => (path === '/' ? 'Dashboard' : (PAGE_TITLES.find(([p]) => path.startsWith(p)) || [, ''])[1]);
+/** One account button: Profile, Theme and Log out, plus the demo-mode note. */
+function AccountMenu({ user, demo, logout }) {
+  const [theme, setTheme] = useTheme();
+  const next = theme === 'dark' ? 'light' : 'dark';
+  const header = (
+    <>
+      <div className="account-who"><strong>{user.full_name}</strong><small>{user.username}</small></div>
+      {demo && (
+        <p className="account-demo" role="note">
+          <Info size={16} aria-hidden="true" />
+          <span><strong>Demo mode.</strong> The seeded ponds and past rounds are example data, labeled “Demo data”.
+            Photos you upload are processed for real.</span>
+        </p>
+      )}
+    </>
+  );
+  return (
+    <ActionMenu
+      className="account-menu"
+      label={`Account: ${user.full_name}${demo ? ' (demo mode)' : ''}`}
+      triggerClassName="btn ghost icon account-btn"
+      triggerContent={<><UserRound size={20} aria-hidden="true" />{demo && <span className="account-dot" aria-hidden="true" />}</>}
+      header={header}
+      items={[
+        { label: 'Profile', icon: UserRound, render: (p) => <Link to="/profile" {...p} /> },
+        { label: theme === 'dark' ? 'Light theme' : 'Dark theme', icon: theme === 'dark' ? Sun : Moon, onClick: () => setTheme(next) },
+        { label: 'Log out', icon: LogOut, onClick: logout, danger: true },
+      ]}
+    />
+  );
+}
+
+// Results & accuracy is reached from Settings, so Settings stays highlighted there.
+const navClass = (to, path) => ({ isActive }) => (isActive || (to === '/settings' && path.startsWith('/evaluation')) ? 'active' : '');
+
+const pageTitle = (path) => (path === '/' ? 'Home' : (PAGE_TITLES.find(([p]) => path.startsWith(p)) || ['', ''])[1]);
 
 export default function Shell() {
   const { user, system, loading, logout } = useAuth();
   const location = useLocation();
-  const queue = useResource(user && can.review(user) ? '/api/review/queue' : null, { interval: 30000 });
   if (loading) return <div className="content"><Loading /></div>;
   if (!user) {
     if (location.pathname === '/') return <Navigate to="/welcome" replace />;
     return <Navigate to={`/login?next=${encodeURIComponent(location.pathname)}`} replace />;
   }
-  const pending = queue.data ? queue.data.fish.length + queue.data.rounds.length : 0;
-  const NAV = navFor(user);
 
   return (
     <>
@@ -83,23 +116,20 @@ export default function Shell() {
             <span>Tilapiers<small>Fish health · weight · harvest</small></span>
           </Link>
           <nav className="sidenav">
-            {NAV.map(({ to, label, icon: Icon, end, badge }) => (
-              <NavLink key={to} to={to} end={end}>
+            {NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink key={to} to={to} end={end} className={navClass(to, location.pathname)}>
                 <Icon size={19} aria-hidden="true" />
                 {label}
-                {badge && pending > 0 && <span className="nav-count" aria-label={`${pending} waiting`}>{pending}</span>}
               </NavLink>
             ))}
             <span className="sidenav-label">Help</span>
-            {user.role !== 'caretaker' && (
-              <NavLink to="/faqs"><CircleHelp size={19} aria-hidden="true" />FAQs</NavLink>
-            )}
+            <NavLink to="/faqs"><CircleHelp size={19} aria-hidden="true" />FAQs</NavLink>
             <NavLink to="/about"><BookOpen size={19} aria-hidden="true" />About Us</NavLink>
           </nav>
           <div className="sidebar-foot">
             <Link to="/profile" className="user-chip">
               <UserRound size={18} aria-hidden="true" />
-              <span>{user.full_name}<small>{ROLE_LABEL[user.role]}</small></span>
+              <span>{user.full_name}<small>{user.username}</small></span>
             </Link>
             <span className="subtle">
               <ClipboardCheck size={14} aria-hidden="true" style={{ verticalAlign: '-2px' }} /> Screening and
@@ -112,7 +142,6 @@ export default function Shell() {
           <header className="topbar">
             <Link to="/" className="brand brand-mobile" aria-label="Tilapiers home">
               <span className="brand-mark"><FishMark /></span>
-              <span>Tilapiers</span>
             </Link>
             <span className="topbar-title">{pageTitle(location.pathname)}</span>
             {system?.demo && (
@@ -124,16 +153,7 @@ export default function Shell() {
               </span>
             )}
             <span className="topbar-spacer" />
-            {can.sample(user) && location.pathname !== '/' && !location.pathname.startsWith('/sample') && (
-              <Link to="/sample" className="btn primary sm topbar-cta"><Plus size={16} aria-hidden="true" />New round</Link>
-            )}
-            <ThemeToggle />
-            <Link to="/profile" className="btn ghost icon topbar-user" aria-label={`Profile: ${user.full_name}`}>
-              <UserRound size={20} aria-hidden="true" />
-            </Link>
-            <button type="button" className="btn ghost icon" onClick={logout} aria-label="Log out">
-              <LogOut size={20} aria-hidden="true" />
-            </button>
+            <AccountMenu user={user} demo={Boolean(system?.demo)} logout={logout} />
           </header>
           <main id="main" className="content" tabIndex={-1}>
             <Outlet />
@@ -141,22 +161,14 @@ export default function Shell() {
         </div>
 
         <nav className="bottomnav" aria-label="Main navigation">
-          {NAV.slice(0, 5).map(({ to, label, short, icon: Icon, end, badge }) => (
-            <NavLink key={to} to={to} end={end} aria-label={label}>
+          {NAV.map(({ to, label, icon: Icon, end }) => (
+            <NavLink key={to} to={to} end={end} aria-label={label} className={navClass(to, location.pathname)}>
               <Icon size={22} aria-hidden="true" />
-              <span aria-hidden="true">{short || label}</span>
-              {badge && pending > 0 && <span className="nav-badge" aria-label={`${pending} waiting`}>{pending > 99 ? '99+' : pending}</span>}
+              <span aria-hidden="true">{label}</span>
             </NavLink>
           ))}
         </nav>
       </div>
     </>
   );
-}
-
-/** Wraps a page that only some roles may open. */
-export function RoleGate({ allow, children }) {
-  const { user } = useAuth();
-  if (!allow(user)) return <Navigate to="/" replace />;
-  return children;
 }

@@ -1,46 +1,44 @@
-"""HTTP API under /api. Session cookie auth with three roles (paper Table 5)."""
+"""HTTP API under /api. Same-origin session cookie auth for a single operator account."""
 
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from . import auth
 from .services import Invalid, NotFound
-from .vision import board_sheet
 
 router = APIRouter(prefix="/api")
 
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
 MAX_BACKUP_BYTES = 2 * 1024 * 1024 * 1024
-CARETAKER, TECH, ADMIN = "caretaker", "technician", "admin"
 
 
 def svc(request: Request):
     return request.app.state.services
 
 
+def _session_token(request: Request):
+    return request.cookies.get(auth.COOKIE)
+
+
 def current_user(request: Request):
-    uid = request.app.state.sessions.read(request.cookies.get(auth.COOKIE))
-    if not uid:
+    parsed = request.app.state.sessions.read(_session_token(request))
+    if not parsed:
         raise HTTPException(401, "Please log in.")
+    uid, ep = parsed
     try:
         user = svc(request).get_user(uid)
     except NotFound:
         raise HTTPException(401, "Please log in.")
     if not user["active"]:
         raise HTTPException(401, "This account is deactivated.")
+    if ep != svc(request).session_epoch(uid):
+        raise HTTPException(401, "Please log in.")
     return user
-
-
-def require(*roles):
-    def dep(user=Depends(current_user)):
-        if user["role"] not in roles:
-            raise HTTPException(403, "Your role cannot do this.")
-        return user
-    return dep
 
 
 def call(fn, *args, **kwargs):
@@ -60,17 +58,25 @@ class LoginIn(BaseModel):
 
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, response: Response):
-    user = svc(request).authenticate(body.username, body.password)
-    if not user:
+    found = svc(request).login(body.username, body.password)
+    if not found:
         time.sleep(0.4)  # slow down guessing
         raise HTTPException(401, "Wrong username or password.")
-    response.set_cookie(auth.COOKIE, request.app.state.sessions.issue(user["id"]), max_age=auth.MAX_AGE_S,
+    user, ep = found
+    token = request.app.state.sessions.issue(user["id"], ep)
+    response.set_cookie(auth.COOKIE, token, max_age=auth.MAX_AGE_S,
                         httponly=True, samesite="lax")
+    response.headers["Cache-Control"] = "no-store"
     return user
 
 
 @router.post("/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    parsed = request.app.state.sessions.read(_session_token(request))
+    if parsed:
+        uid, ep = parsed
+        if ep == svc(request).session_epoch(uid):
+            svc(request).bump_session_epoch(uid)
     response.delete_cookie(auth.COOKIE)
     return {"ok": True}
 
@@ -86,8 +92,9 @@ class PasswordIn(BaseModel):
 
 
 @router.post("/profile/password")
-def change_password(body: PasswordIn, request: Request, user=Depends(current_user)):
+def change_password(body: PasswordIn, request: Request, response: Response, user=Depends(current_user)):
     call(svc(request).change_password, user["id"], body.current_password, body.new_password)
+    response.delete_cookie(auth.COOKIE)
     return {"ok": True}
 
 
@@ -97,7 +104,7 @@ class ProfileIn(BaseModel):
 
 @router.patch("/profile")
 def update_profile(body: ProfileIn, request: Request, user=Depends(current_user)):
-    return call(svc(request).update_user, user["id"], {"full_name": body.full_name}, user["id"])
+    return call(svc(request).update_profile, user["id"], body.full_name)
 
 
 @router.get("/system")
@@ -105,40 +112,7 @@ def system(request: Request):
     """Public: what the login page and the footer need."""
     s = request.app.state
     return {"demo": s.settings.demo, "screener": s.services.screener.info(),
-            "segmentation": "yolo-seg" if s.services.seg_model is not None else "classical (interim)",
-            "demo_accounts": [{"username": u, "password": u + "123", "role": r}
-                              for u, r in (("caretaker", "caretaker"), ("technician", "technician"),
-                                           ("admin", "admin"))] if s.settings.demo else []}
-
-
-# ------------------------------------------------------------------ users (admin)
-class UserIn(BaseModel):
-    username: str = Field(min_length=2, max_length=40)
-    password: str
-    role: str
-    full_name: Optional[str] = None
-
-
-class UserPatch(BaseModel):
-    full_name: Optional[str] = None
-    role: Optional[str] = None
-    active: Optional[bool] = None
-    password: Optional[str] = None
-
-
-@router.get("/users")
-def list_users(request: Request, _=Depends(require(ADMIN))):
-    return svc(request).list_users()
-
-
-@router.post("/users", status_code=201)
-def create_user(body: UserIn, request: Request, _=Depends(require(ADMIN))):
-    return call(svc(request).create_user, body.model_dump())
-
-
-@router.patch("/users/{uid}")
-def update_user(uid: int, body: UserPatch, request: Request, user=Depends(require(ADMIN))):
-    return call(svc(request).update_user, uid, body.model_dump(exclude_none=True), user["id"])
+            "demo_accounts": [{"username": "operator", "password": "operator123"}] if s.settings.demo else []}
 
 
 # ------------------------------------------------------------------ ponds
@@ -161,12 +135,12 @@ def ponds(request: Request, include_archived: bool = False, _=Depends(current_us
 
 
 @router.post("/ponds", status_code=201)
-def create_pond(body: PondIn, request: Request, _=Depends(require(ADMIN))):
+def create_pond(body: PondIn, request: Request, _=Depends(current_user)):
     return call(svc(request).create_pond, body.model_dump(exclude_none=True))
 
 
 @router.patch("/ponds/{pond_id}")
-def update_pond(pond_id: int, body: PondPatch, request: Request, _=Depends(require(ADMIN))):
+def update_pond(pond_id: int, body: PondPatch, request: Request, _=Depends(current_user)):
     return call(svc(request).update_pond, pond_id, body.model_dump(exclude_unset=True))
 
 
@@ -186,25 +160,21 @@ class RoundIn(BaseModel):
     sampled_at: Optional[str] = None
     days_of_culture: Optional[float] = Field(default=None, ge=0)
     fish_count_n: Optional[int] = Field(default=None, ge=0)
-    board_mode: bool = True
     capture_condition: Optional[str] = None
     notes: Optional[str] = None
+    capture_mode: Literal["single", "batch"] = "single"
 
 
 class RoundPatch(BaseModel):
     sampled_at: Optional[str] = None
     days_of_culture: Optional[float] = Field(default=None, ge=0)
     fish_count_n: Optional[int] = Field(default=None, ge=0)
-    board_mode: Optional[bool] = None
     capture_condition: Optional[str] = None
     notes: Optional[str] = None
 
 
-SAMPLERS = (CARETAKER, ADMIN)
-
-
 @router.post("/rounds", status_code=201)
-def create_round(body: RoundIn, request: Request, user=Depends(require(*SAMPLERS))):
+def create_round(body: RoundIn, request: Request, user=Depends(current_user)):
     data = body.model_dump()
     return call(svc(request).create_round, data.pop("pond_id"), data, user["username"])
 
@@ -215,18 +185,18 @@ def get_round(round_id: int, request: Request, _=Depends(current_user)):
 
 
 @router.patch("/rounds/{round_id}")
-def update_round(round_id: int, body: RoundPatch, request: Request, _=Depends(require(*SAMPLERS))):
+def update_round(round_id: int, body: RoundPatch, request: Request, _=Depends(current_user)):
     return call(svc(request).update_round, round_id, body.model_dump(exclude_unset=True))
 
 
 @router.delete("/rounds/{round_id}", status_code=204)
-def delete_round(round_id: int, request: Request, _=Depends(require(*SAMPLERS))):
+def delete_round(round_id: int, request: Request, _=Depends(current_user)):
     call(svc(request).delete_round, round_id)
     return Response(status_code=204)
 
 
 @router.post("/rounds/{round_id}/complete")
-def complete_round(round_id: int, request: Request, _=Depends(require(*SAMPLERS))):
+def complete_round(round_id: int, request: Request, _=Depends(current_user)):
     return call(svc(request).complete_round, round_id)
 
 
@@ -237,28 +207,42 @@ class FishIn(BaseModel):
 
 
 @router.post("/rounds/{round_id}/fish", status_code=201)
-def add_fish(round_id: int, body: FishIn, request: Request, _=Depends(require(*SAMPLERS))):
+def add_fish(round_id: int, body: FishIn, request: Request, _=Depends(current_user)):
     return call(svc(request).add_fish, round_id, body.model_dump(exclude_none=True))
 
 
 @router.patch("/fish/{fish_id}")
-def update_fish(fish_id: int, body: FishIn, request: Request, _=Depends(require(*SAMPLERS))):
+def update_fish(fish_id: int, body: FishIn, request: Request, _=Depends(current_user)):
     return call(svc(request).update_fish, fish_id, body.model_dump(exclude_unset=True))
 
 
 @router.delete("/fish/{fish_id}", status_code=204)
-def delete_fish(fish_id: int, request: Request, _=Depends(require(*SAMPLERS))):
+def delete_fish(fish_id: int, request: Request, _=Depends(current_user)):
     call(svc(request).delete_fish, fish_id)
     return Response(status_code=204)
 
 
 @router.post("/fish/{fish_id}/photos/{side}")
 async def upload_photo(fish_id: int, side: str, request: Request, file: UploadFile = File(...),
-                       _=Depends(require(*SAMPLERS))):
+                       _=Depends(current_user)):
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
         raise HTTPException(413, "Photo is larger than 20 MB.")
     return call(svc(request).upload_photo, fish_id, side, data)
+
+
+@router.post("/rounds/{round_id}/batch-photo")
+async def upload_batch_photo(round_id: int, request: Request, file: UploadFile = File(...), _=Depends(current_user)):
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "Photo is larger than 20 MB.")
+    # Segmentation + up to 50 screening passes: run off the event loop so other requests are not blocked.
+    return await run_in_threadpool(call, svc(request).upload_batch_photo, round_id, data)
+
+
+@router.delete("/rounds/{round_id}/batches/{batch_id}")
+def delete_batch(round_id: int, batch_id: str, request: Request, _=Depends(current_user)):
+    return call(svc(request).delete_batch, round_id, batch_id)
 
 
 @router.get("/photos/{photo_id}/{kind}")
@@ -268,7 +252,7 @@ def photo(photo_id: int, kind: str, request: Request, _=Depends(current_user)):
     return FileResponse(call(svc(request).photo_file, photo_id, kind), media_type="image/jpeg")
 
 
-# ------------------------------------------------------------------ technician
+# ------------------------------------------------------------------ verified labels
 class ReviewIn(BaseModel):
     signs: str
     note: Optional[str] = Field(default=None, max_length=500)
@@ -279,21 +263,13 @@ class AssessmentIn(BaseModel):
     tech_readiness: Optional[str] = None
 
 
-REVIEWERS = (TECH, ADMIN)
-
-
-@router.get("/review/queue")
-def review_queue(request: Request, _=Depends(require(*REVIEWERS))):
-    return svc(request).review_queue()
-
-
 @router.post("/fish/{fish_id}/review")
-def review_fish(fish_id: int, body: ReviewIn, request: Request, user=Depends(require(*REVIEWERS))):
+def review_fish(fish_id: int, body: ReviewIn, request: Request, user=Depends(current_user)):
     return call(svc(request).review_fish, fish_id, body.signs, body.note, user["username"])
 
 
 @router.post("/rounds/{round_id}/assessment")
-def round_assessment(round_id: int, body: AssessmentIn, request: Request, user=Depends(require(*REVIEWERS))):
+def round_assessment(round_id: int, body: AssessmentIn, request: Request, user=Depends(current_user)):
     return call(svc(request).set_round_assessment, round_id, body.tech_health, body.tech_readiness,
                 user["username"])
 
@@ -310,7 +286,7 @@ def thresholds(request: Request, _=Depends(current_user)):
 
 
 @router.put("/thresholds")
-def put_thresholds(body: ThresholdsIn, request: Request, user=Depends(require(ADMIN))):
+def put_thresholds(body: ThresholdsIn, request: Request, user=Depends(current_user)):
     return call(svc(request).update_thresholds, body.values, user["username"], body.confirmed)
 
 
@@ -324,47 +300,38 @@ class FitIn(BaseModel):
 
 
 @router.post("/weight-model/fit")
-def fit_weight_model(body: FitIn, request: Request, user=Depends(require(ADMIN))):
+def fit_weight_model(body: FitIn, request: Request, user=Depends(current_user)):
     return call(svc(request).fit_weight_model, user["username"], body.include_demo)
 
 
 @router.post("/weight-model/reset")
-def reset_weight_model(request: Request, _=Depends(require(ADMIN))):
+def reset_weight_model(request: Request, _=Depends(current_user)):
     return svc(request).reset_weight_model()
 
 
 @router.get("/backup")
-def backup(request: Request, _=Depends(require(ADMIN))):
+def backup(request: Request, _=Depends(current_user)):
     stamp = time.strftime("%Y%m%d-%H%M")
     return Response(svc(request).backup_zip(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="tilapiers-backup-{stamp}.zip"'})
 
 
 @router.post("/restore")
-async def restore(request: Request, file: UploadFile = File(...), _=Depends(require(ADMIN))):
+async def restore(request: Request, response: Response, file: UploadFile = File(...), _=Depends(current_user)):
     data = await file.read(MAX_BACKUP_BYTES + 1)
     if len(data) > MAX_BACKUP_BYTES:
         raise HTTPException(413, "Backup is too large.")
     call(svc(request).restore_zip, data)
+    from .seed import seed_base  # same account rules as startup: ensure operator, retire legacy demo users
+
+    seed_base(svc(request), demo=request.app.state.settings.demo)
+    response.delete_cookie(auth.COOKIE)  # every session ends with a restore: log in again
     return {"ok": True}
-
-
-@router.get("/board.png")
-def board_png(request: Request, _=Depends(current_user)):
-    t = svc(request).thresholds()
-    return Response(board_sheet.render_png(t.board_width_cm, t.board_height_cm), media_type="image/png")
-
-
-@router.get("/board.pdf")
-def board_pdf(request: Request, _=Depends(current_user)):
-    t = svc(request).thresholds()
-    return Response(board_sheet.render_pdf(t.board_width_cm, t.board_height_cm), media_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="tilapiers-sampling-board.pdf"'})
 
 
 # ------------------------------------------------------------------ evaluation / export
 @router.get("/evaluation")
-def evaluation(request: Request, include_demo: bool = True, _=Depends(require(TECH, ADMIN))):
+def evaluation(request: Request, include_demo: bool = True, _=Depends(current_user)):
     return svc(request).evaluation(include_demo)
 
 
@@ -381,8 +348,8 @@ def benchmark_image(name: str, request: Request, _=Depends(current_user)):
 
 
 @router.get("/export/{kind}.csv")
-def export(kind: str, request: Request, _=Depends(require(TECH, ADMIN))):
-    text = call(svc(request).export_csv, kind)
+def export(kind: str, request: Request, round_id: Optional[int] = None, _=Depends(current_user)):
+    text = call(svc(request).export_csv, kind, round_id=round_id)
     return Response(text, media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="tilapiers-{kind}.csv"'})
 
@@ -404,5 +371,5 @@ def get_content(key: str, request: Request, _=Depends(current_user)):
 
 
 @router.put("/content/{key}")
-def put_content(key: str, body: ContentIn, request: Request, _=Depends(require(ADMIN))):
+def put_content(key: str, body: ContentIn, request: Request, _=Depends(current_user)):
     return svc(request).set_content(key, body.title, body.body_md)

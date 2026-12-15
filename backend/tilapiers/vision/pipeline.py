@@ -1,14 +1,16 @@
 """Per-photo and per-fish processing (paper Figures 4, 9 and 10).
 
-quality check -> marker detection and flat-view correction -> outline (length,
-area) -> crop -> disease screening -> annotated photo. In "no board" mode (public
-or test photos) the marker step is skipped and length/area are not measured.
+quality check -> disease screening on the whole photo -> annotated photo. There
+is no sampling board: length and weight come from the manual ruler and scale
+fields, never from the photo. Quality problems are reported as notes; the photo
+is still screened.
 """
 
 import cv2
+import numpy as np
 
 from ..rules.health import EROSION, HEALTHY, RED_SORES
-from . import board, outline, quality
+from . import quality
 
 COLORS = {HEALTHY: (80, 160, 40), RED_SORES: (30, 30, 200), EROSION: (20, 120, 230)}
 
@@ -21,47 +23,15 @@ def _tag(img, text, x, y, color):
     cv2.putText(img, text, (x + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
 
 
-def _result(ok, reasons, **kw):
-    base = {"ok": ok, "reasons": reasons, "quality": None, "board": None, "outline": None, "detections": [],
-            "top": None, "length_cm": None, "area_cm2": None, "annotated": False}
-    base.update(kw)
-    return base
-
-
-def process_photo(img, board_mode, t, screener, seg_model, annotated_path):
+def process_photo(img, t, screener, annotated_path):
     q = quality.assess(img)
-    reasons = []
-    if not q["ok"]:
-        if board_mode:
-            return _result(False, q["reasons"], quality=q)
-        # The thresholds are set for board photos; a public/test photo is screened anyway, with a note.
-        reasons = [f"Quality note: {r}" for r in q["reasons"]]
-
-    work, cm_per_px, meas, crop_off = img, None, None, (0, 0)
-    board_info = None
-    if board_mode:
-        b = board.detect(img, t.board_width_cm, t.board_height_cm)
-        board_info = {"found": b["found"], "ok": b["ok"]}
-        if not b["ok"]:
-            return _result(False, b["reasons"], quality=q, board=board_info)
-        work, cm_per_px = b["warped"], b["cm_per_px"]
-        meas = outline.measure(work, cm_per_px, seg_model=seg_model)
-        if not meas["ok"]:
-            return _result(False, meas["reasons"], quality=q, board=board_info, outline=meas)
-
-    crop = work
-    if meas:
-        x1, y1, x2, y2 = meas["bbox"]
-        pad = int(0.06 * max(x2 - x1, y2 - y1))
-        h, w = work.shape[:2]
-        x1, y1, x2, y2 = max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)
-        crop, crop_off = work[y1:y2, x1:x2], (x1, y1)
+    reasons = [f"Quality note: {r}" for r in q["reasons"]]
 
     if not screener.available:
         dets = []
         reasons.append("Screening model unavailable: fish not screened.")
     else:
-        dets = screener.predict(crop, t.det_conf)
+        dets = screener.predict(img, t.det_conf)
         if not dets:
             reasons.append(f"No fish class above the detection threshold ({t.det_conf:.0%}): fish not screened.")
     # A defect box wins over a whole-fish Healthy box in the same photo, as it does
@@ -71,29 +41,19 @@ def process_photo(img, board_mode, t, screener, seg_model, annotated_path):
     top = {"cls": best["cls"], "conf": best["conf"]} if best else None
 
     # Draw on a copy sized for the screen (long side 960-1280 px), so labels stay readable on small photos.
-    long_side = max(work.shape[:2])
+    long_side = max(img.shape[:2])
     s = 1280 / long_side if long_side > 1280 else 960 / long_side if long_side < 960 else 1.0
-    vis = cv2.resize(work, (round(work.shape[1] * s), round(work.shape[0] * s)),
-                     interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA) if s != 1 else work.copy()
-    if meas:
-        import numpy as np
-
-        cv2.polylines(vis, [np.int32(np.asarray(meas["mask_poly"]) * s)], True, (255, 220, 0), 2)
-        p, q2 = (tuple(int(v * s) for v in pt) for pt in meas["length_line"])
-        cv2.line(vis, p, q2, (0, 220, 255), 2)
-        _tag(vis, f"L {meas['length_cm']:.1f} cm", p[0], p[1], (0, 150, 190))
-    ox, oy = crop_off
+    vis = cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)),
+                     interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA) if s != 1 else img.copy()
     for d in sorted(dets, key=lambda d: d is best):
-        x1, y1, x2, y2 = (int((v + o) * s) for v, o in zip(d["box"], (ox, oy, ox, oy)))
+        x1, y1, x2, y2 = (int(v * s) for v in d["box"])
         color = COLORS.get(d["cls"], (200, 200, 200))
         cv2.rectangle(vis, (x1, y1), (x2, y2), color, 3 if d is best else 1)
         _tag(vis, f"{d['cls']} {d['conf']:.0%}", x1, y1, color)
     cv2.imwrite(str(annotated_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
-    return _result(True, reasons, quality=q, board=board_info,
-                   outline={k: meas[k] for k in ("method", "length_cm", "area_cm2", "bbox")} if meas else None,
-                   detections=dets, top=top, annotated=True,
-                   length_cm=meas["length_cm"] if meas else None, area_cm2=meas["area_cm2"] if meas else None)
+    return {"ok": True, "reasons": reasons, "quality": q, "board": None, "outline": None, "detections": dets,
+            "top": top, "length_cm": None, "area_cm2": None, "annotated": True}
 
 
 def merge_sides(results):
@@ -108,3 +68,86 @@ def merge_sides(results):
             "length_cm": round(sum(lengths) / len(lengths), 2) if lengths else None,
             "area_cm2": round(sum(areas) / len(areas), 2) if areas else None,
             "sides": len(good)}
+
+
+# ------------------------------------------------------------------ batch photo mode
+STATUS_HEALTHY, STATUS_FLAGGED, STATUS_NOT_SCREENED = "Healthy", "Flagged", "Not screened"
+STATUS_COLORS = {STATUS_HEALTHY: (80, 160, 40), STATUS_FLAGGED: (30, 30, 200), STATUS_NOT_SCREENED: (150, 150, 150)}
+BLUR_KSIZE = 31
+MIN_CROP_PX = 16
+
+
+def _reading_order(fish, img_h):
+    """Top-to-bottom in six horizontal bands, then left to right."""
+    band = max(1.0, img_h / 6)
+    return sorted(fish, key=lambda f: ((f["box"][1] + f["box"][3]) / 2 // band, (f["box"][0] + f["box"][2]) / 2))
+
+
+def _screen_crop(img, f, t, screener):
+    """Blur everything outside this fish's mask, screen the crop. Returns (cls, conf, dets in photo px)."""
+    x, y, w, h = f["rect"]
+    crop = img[y:y + h, x:x + w]
+    focused = cv2.GaussianBlur(crop, (BLUR_KSIZE, BLUR_KSIZE), 0)
+    inside = f["mask"] > 0
+    focused[inside] = crop[inside]
+    dets = screener.predict(focused, t.det_conf)
+    disease = [d for d in dets if d["cls"] != HEALTHY]
+    best = max(disease or dets, key=lambda d: d["conf"]) if dets else None
+    return (best["cls"], best["conf"]) if best else (None, None)
+
+
+def process_batch_photo(img, t, segmenter, screener, annotated_path, seg_conf=0.65):
+    """Batch photo: count every tilapia (segmenter), screen each one on its own masked crop (screener).
+
+    Quality problems are notes; nothing is rejected.
+    """
+    from .segmentation import MAX_BATCH_FISH
+
+    q = quality.assess(img)
+    reasons = [f"Quality note: {r}" for r in q["reasons"]]
+    fish, found = [], 0
+    if not segmenter.available:
+        reasons.append("Batch model unavailable: fish not counted.")
+    else:
+        fish, found = segmenter.predict(img, seg_conf)
+        if not fish:
+            reasons.append(f"No tilapia found above the batch threshold ({seg_conf:.0%}): "
+                           "spread the fish out on a plain surface and retake.")
+        if found > MAX_BATCH_FISH:
+            reasons.append(f"Showing the {MAX_BATCH_FISH} clearest fish of {found} found.")
+        if fish and not screener.available:
+            reasons.append("Screening model unavailable: fish counted but not screened.")
+
+    out = []
+    for i, f in enumerate(_reading_order(fish, img.shape[0]), start=1):
+        bw, bh = f["box"][2] - f["box"][0], f["box"][3] - f["box"][1]
+        cls = conf = None
+        if screener.available and bw >= MIN_CROP_PX and bh >= MIN_CROP_PX:
+            cls, conf = _screen_crop(img, f, t, screener)
+        status = STATUS_NOT_SCREENED if cls is None else STATUS_HEALTHY if cls == HEALTHY else STATUS_FLAGGED
+        out.append({**f, "index": i, "cls": cls, "conf": conf, "status": status})
+    unscreened = sum(1 for f in out if f["status"] == STATUS_NOT_SCREENED)
+    if screener.available and unscreened:
+        reasons.append(f"{unscreened} fish not screened: no fish class above the detection threshold "
+                       f"({t.det_conf:.0%}) or too small.")
+
+    long_side = max(img.shape[:2])
+    s = 1280 / long_side if long_side > 1280 else 960 / long_side if long_side < 960 else 1.0
+    vis = cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)),
+                     interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA) if s != 1 else img.copy()
+    for f in out:
+        contours, _ = cv2.findContours(f["mask"], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        x, y = f["rect"][:2]
+        scaled = [((c.reshape(-1, 2) + (x, y)) * s).astype(np.int32) for c in contours if len(c) >= 2]
+        if scaled:
+            cv2.polylines(vis, scaled, True, STATUS_COLORS[f["status"]], 3, cv2.LINE_AA)
+    for f in out:  # tags last, so no outline crosses a number
+        _tag(vis, f"#{f['index']}", int(f["box"][0] * s), int(f["box"][1] * s), STATUS_COLORS[f["status"]])
+    annotated = bool(cv2.imwrite(str(annotated_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 85]))
+
+    public = [{"index": f["index"], "box": [round(v, 1) for v in f["box"]], "seg_conf": round(f["seg_conf"], 4),
+               "cls": f["cls"], "conf": f["conf"], "status": f["status"]} for f in out]
+    return {"ok": True, "fish_count": len(public),
+            "healthy_count": sum(1 for f in public if f["status"] == STATUS_HEALTHY),
+            "flagged_count": sum(1 for f in public if f["status"] == STATUS_FLAGGED),
+            "fish": public, "annotated": annotated, "reasons": reasons, "quality": q}

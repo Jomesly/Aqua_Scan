@@ -1,21 +1,17 @@
-from synth import board_photo
+from dataclasses import replace
+from pathlib import Path
 
+import cv2
+import pytest
+from fakes import FakeScreener
+from synth import fish_photo
+
+from tilapiers.config import MODELS_DIR
 from tilapiers.rules.thresholds import Thresholds
-from tilapiers.vision import pipeline
+from tilapiers.vision import pipeline, quality
+from tilapiers.vision.screening import Screener
 
-T = Thresholds(board_width_cm=38.0, board_height_cm=26.0)
-
-
-class FakeScreener:
-    available = True
-    name = "fake"
-
-    def __init__(self, cls="Healthy", conf=0.9):
-        self.cls, self.conf = cls, conf
-
-    def predict(self, img, conf):
-        h, w = img.shape[:2]
-        return [{"cls": self.cls, "conf": self.conf, "box": [0, 0, w, h]}] if self.conf >= conf else []
+T = Thresholds()
 
 
 def _side(cls, conf, L=None, A=None):
@@ -44,45 +40,47 @@ def test_merge_ignores_failed_photos():
     assert m["cls"] == "Healthy" and m["sides"] == 1
 
 
-def test_board_photo_is_screened_and_measured(tmp_path):
-    r = pipeline.process_photo(board_photo(), True, T, FakeScreener("Red sores", 0.7), None, tmp_path / "a.jpg")
-    assert r["ok"], r["reasons"]
-    assert r["top"] == {"cls": "Red sores", "conf": 0.7}
-    assert abs(r["length_cm"] - 20) < 1.0
-    assert (tmp_path / "a.jpg").exists()
-
-
-def test_no_board_photo_is_screened_but_not_measured(tmp_path):
-    r = pipeline.process_photo(board_photo(warp=False), False, T, FakeScreener(), None, tmp_path / "b.jpg")
-    assert r["ok"] and r["top"]["cls"] == "Healthy"
-    assert r["length_cm"] is None and r["area_cm2"] is None
-
-
-def test_board_mode_missing_marker_needs_retake(tmp_path):
-    r = pipeline.process_photo(board_photo(cover_marker=1), True, T, FakeScreener(), None, tmp_path / "c.jpg")
-    assert not r["ok"]
-    assert any("marker" in x.lower() for x in r["reasons"])
+def test_marker_free_photo_is_screened_and_annotated(tmp_path):
+    annotated = tmp_path / "screened.jpg"
+    result = pipeline.process_photo(fish_photo(), T, FakeScreener("Red sores", 0.7), annotated)
+    assert result["ok"], result["reasons"]
+    assert result["top"] == {"cls": "Red sores", "conf": 0.7}
+    assert result["annotated"] and cv2.imread(str(annotated)) is not None
+    assert not any("board" in reason.lower() for reason in result["reasons"])
+    for key in ("board", "outline", "length_cm", "area_cm2"):
+        assert result[key] is None
 
 
 def test_below_detection_threshold_is_not_screened(tmp_path):
-    r = pipeline.process_photo(board_photo(), True, T, FakeScreener("Skin erosion", 0.1), None, tmp_path / "d.jpg")
+    r = pipeline.process_photo(fish_photo(), T, FakeScreener("Skin erosion", 0.1), tmp_path / "d.jpg")
     assert r["ok"] and r["top"] is None
 
 
-def test_real_model_loads_and_runs_when_present(tmp_path):
-    import pytest
+@pytest.fixture(scope="module")
+def real_screener(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("YOLO_CONFIG_DIR", str(tmp_path_factory.mktemp("ultralytics")))
+        env.setenv("YOLO_AUTOINSTALL", "false")
+        screener = Screener(MODELS_DIR / "yolov8s_best.pt")
+        assert screener.available, screener.error
+        assert set(screener.names.values()) == {"Healthy", "Aeromonas", "TiLV"}
+        yield screener
 
-    from tilapiers.config import MODELS_DIR
-    from tilapiers.vision.screening import Screener
 
-    path = MODELS_DIR / "yolov8s_best.pt"
-    if not path.exists():
-        pytest.skip("team weights not copied into backend/models")
-    s = Screener(path)
-    assert s.available, s.error
-    assert set(s.names.values()) == {"Healthy", "Aeromonas", "TiLV"}
-    r = pipeline.process_photo(board_photo(), True, T, s, None, tmp_path / "r.jpg")
-    assert r["ok"] and r["length_cm"] is not None
+@pytest.mark.parametrize(("fish", "expected"), [
+    ("fish1-skin-erosion", "Skin erosion"), ("fish2-skin-erosion", "Skin erosion"),
+    ("fish3-red-sores", "Red sores"), ("fish4-red-sores", "Red sores"),
+    ("fish5-no-defect", "Healthy"), ("fish6-no-defect", "Healthy"),
+])
+@pytest.mark.parametrize("side", ["A", "B"])
+def test_real_model_screens_demo_photos(tmp_path, real_screener, fish, side, expected):
+    photo = Path(__file__).resolve().parents[2] / "docs" / "demo-photos" / f"{fish}-side{side}.jpg"
+    annotated = tmp_path / "real-screened.jpg"
+    result = pipeline.process_photo(quality.load(photo), T, real_screener, annotated)
+    assert result["ok"] and result["annotated"]
+    assert result["top"]["cls"] == expected
+    assert result["top"]["conf"] >= T.det_conf
+    assert cv2.imread(str(annotated)) is not None
 
 
 class TwoBoxScreener(FakeScreener):
@@ -95,29 +93,32 @@ class TwoBoxScreener(FakeScreener):
         return [d for d in dets if d["conf"] >= conf]
 
 
-def test_disease_box_in_same_photo_takes_precedence(tmp_path):
-    r = pipeline.process_photo(board_photo(), True, T, TwoBoxScreener(), None, tmp_path / "e.jpg")
-    assert r["top"] == {"cls": "Skin erosion", "conf": 0.4}
+def test_defect_precedence_and_detection_cutoff_match_base_no_board_path(tmp_path):
+    # e0ed8d8 screened the entire photo at det_conf and preferred any remaining
+    # defect over Healthy, both within a photo and when the two sides were merged.
+    photo = fish_photo()
+    at_cutoff = replace(T, det_conf=0.4)
+    above_cutoff = replace(T, det_conf=0.41)
+    side_a = pipeline.process_photo(photo, at_cutoff, TwoBoxScreener(), tmp_path / "a.jpg")
+    filtered = pipeline.process_photo(photo, above_cutoff, TwoBoxScreener(), tmp_path / "filtered.jpg")
+    side_b = pipeline.process_photo(photo, at_cutoff, FakeScreener("Healthy", 0.95), tmp_path / "b.jpg")
+    assert side_a["top"] == {"cls": "Skin erosion", "conf": 0.4}
+    assert filtered["top"] == {"cls": "Healthy", "conf": 0.8}
+    assert pipeline.merge_sides([side_a, side_b]) == {
+        "cls": "Skin erosion", "conf": 0.4, "sides": 2, "length_cm": None, "area_cm2": None,
+    }
+    assert all(cv2.imread(str(tmp_path / name)) is not None for name in ("a.jpg", "b.jpg", "filtered.jpg"))
 
 
-def test_no_board_blurry_photo_is_still_screened_with_a_note(tmp_path):
-    # Public/test photos are not taken on the board; the quality thresholds are set for board photos,
-    # so a quality problem is shown as a note instead of blocking the screening.
-    r = pipeline.process_photo(board_photo(warp=False, blur=True), False, T, FakeScreener("Skin erosion", 0.8), None,
-                               tmp_path / "f.jpg")
+@pytest.mark.parametrize(("photo_options", "issue"), [({"blur": True}, "blurry"), ({"dark": True}, "too dark")])
+def test_quality_issue_is_a_note_on_a_screened_photo(tmp_path, photo_options, issue):
+    r = pipeline.process_photo(fish_photo(**photo_options), T, FakeScreener("Skin erosion", 0.8),
+                               tmp_path / "quality.jpg")
     assert r["ok"] and r["top"] == {"cls": "Skin erosion", "conf": 0.8}
-    assert any("blurry" in x.lower() for x in r["reasons"])
-
-
-def test_board_blurry_photo_still_needs_retake(tmp_path):
-    r = pipeline.process_photo(board_photo(blur=True), True, T, FakeScreener(), None, tmp_path / "g.jpg")
-    assert not r["ok"] and r["top"] is None
-    assert any("blurry" in x.lower() for x in r["reasons"])
+    assert any(reason.startswith("Quality note:") and issue in reason.lower() for reason in r["reasons"])
 
 
 def test_small_photo_is_annotated_at_a_readable_size(tmp_path):
-    import cv2
-
-    small = cv2.resize(board_photo(warp=False), (480, 200))
-    pipeline.process_photo(small, False, T, FakeScreener("Skin erosion", 0.8), None, tmp_path / "h.jpg")
+    small = cv2.resize(fish_photo(), (480, 200))
+    pipeline.process_photo(small, T, FakeScreener("Skin erosion", 0.8), tmp_path / "h.jpg")
     assert max(cv2.imread(str(tmp_path / "h.jpg")).shape[:2]) >= 960

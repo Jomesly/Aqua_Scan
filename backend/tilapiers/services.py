@@ -4,23 +4,33 @@ evaluation and backups, on top of the pure rules and the database."""
 import csv
 import io
 import json
+import logging
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import zipfile
+import zlib
 from datetime import date, datetime
 from pathlib import Path
 
 import cv2
 
 from . import auth
+from .db import Database
 from .rules import evaluation as ev
 from .rules import harvest, health, weight
 from .rules.thresholds import FRACTIONS, GROUPS, LABELS, MIN_INT, POSITIVE, Thresholds
 from .vision import pipeline, quality
 
+log = logging.getLogger(__name__)
+
 SIDES = ("A", "B")
+CAPTURE_MODES = ("single", "batch")
+BATCH_SEG_CONF = 0.65
+# Uncompressed size cap for a backup being restored (the upload itself is capped at 2 GB in api.py).
+MAX_RESTORE_EXPANDED_BYTES = 8 * 1024 * 1024 * 1024
 TECH_SIGNS = ("none", "erosion", "red_sores", "other")
 HEALTH_LABELS = [health.NORMAL, health.WATCH, health.REFER]
 READY_LABELS = [harvest.NOT_READY, harvest.APPROACHING, harvest.READY]
@@ -45,12 +55,22 @@ def _days_between(start_iso, end_iso):
         return None
 
 
+def _first(*values):
+    """The first value that is not None: a manual measurement wins over a photo estimate."""
+    return next((v for v in values if v is not None), None)
+
+
 class Services:
-    def __init__(self, db, settings, screener, seg_model=None):
+    def __init__(self, db, settings, screener, segmenter=None):
         self.db = db
         self.settings = settings
         self.screener = screener
-        self.seg_model = seg_model
+        self._segmenter = segmenter
+        # Serialises writes that must see a consistent round (batch photos vs complete/delete, restore).
+        self._round_lock = threading.RLock()
+        self._restore_gen = 0  # bumped by every restore; uploads screened across a restore are dropped
+        # Password check + session epoch read are atomic with password changes.
+        self._auth_lock = threading.Lock()
         settings.uploads_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ cutoffs
@@ -90,8 +110,6 @@ class Services:
             raise Invalid("The Approaching share cannot be above the Ready share.")
         if new.pond_watch_share > new.pond_refer_share:
             raise Invalid("The pond Watch share cannot be above the pond Refer share.")
-        if min(new.board_width_cm, new.board_height_cm) <= 0:
-            raise Invalid("Board size must be positive.")
         diff = {k: [getattr(old, k), getattr(new, k)] for k in merged if getattr(old, k) != getattr(new, k)}
         self.db.set_setting("thresholds", new.to_dict())
         if confirmed is not None:
@@ -107,62 +125,66 @@ class Services:
         username = (data.get("username") or "").strip().lower()
         if not username or len(data.get("password") or "") < 6:
             raise Invalid("Username is required and the password needs at least 6 characters.")
-        if data.get("role") not in auth.ROLES:
-            raise Invalid("Role must be caretaker, technician or admin.")
         if self.db.one("SELECT id FROM users WHERE username = ?", (username,)):
             raise Invalid("That username is taken.")
         uid = self.db.insert("users", {"username": username, "full_name": data.get("full_name") or username,
-                                       "role": data["role"], "pw_hash": auth.hash_password(data["password"])})
+                                       "role": "operator", "pw_hash": auth.hash_password(data["password"])})
         return self.get_user(uid)
 
     def get_user(self, uid):
-        u = self.db.one("SELECT id, username, full_name, role, active, created_at FROM users WHERE id = ?", (uid,))
+        u = self.db.one("SELECT id, username, full_name, active, created_at FROM users WHERE id = ?", (uid,))
         if not u:
             raise NotFound("User not found")
         u["active"] = bool(u["active"])
         return u
 
-    def list_users(self):
-        return [self.get_user(u["id"]) for u in self.db.all("SELECT id FROM users ORDER BY role, username")]
-
     def authenticate(self, username, password):
-        u = self.db.one("SELECT * FROM users WHERE username = ? AND active = 1", ((username or "").strip().lower(),))
-        if not u or not auth.verify_password(password or "", u["pw_hash"]):
-            return None
-        return self.get_user(u["id"])
+        found = self.login(username, password)
+        return found[0] if found else None
 
-    def update_user(self, uid, data, acting_user_id):
-        user = self.get_user(uid)
-        values = {}
-        if "full_name" in data:
-            values["full_name"] = data["full_name"]
-        if "role" in data:
-            if data["role"] not in auth.ROLES:
-                raise Invalid("Unknown role.")
-            values["role"] = data["role"]
-        if "active" in data:
-            values["active"] = int(bool(data["active"]))
-        if data.get("password"):
-            if len(data["password"]) < 6:
-                raise Invalid("The password needs at least 6 characters.")
-            values["pw_hash"] = auth.hash_password(data["password"])
-        demoting = user["role"] == "admin" and (values.get("role", "admin") != "admin" or values.get("active") == 0)
-        if demoting:
-            admins = self.db.one("SELECT COUNT(*) n FROM users WHERE role = 'admin' AND active = 1")["n"]
-            if admins <= 1:
-                raise Invalid("At least one active administrator must remain.")
-        if uid == acting_user_id and values.get("active") == 0:
-            raise Invalid("You cannot deactivate your own account.")
-        self.db.update("users", uid, values)
+    def login(self, username, password):
+        """(user, session epoch) for valid credentials, else None. Atomic with change_password, so a login that
+        checked the old password can never receive the epoch issued with the new one."""
+        with self._auth_lock:
+            u = self.db.one("SELECT * FROM users WHERE username = ? AND active = 1",
+                            ((username or "").strip().lower(),))
+            if not u or not auth.verify_password(password or "", u["pw_hash"]):
+                return None
+            return self.get_user(u["id"]), self.session_epoch(u["id"])
+
+    def session_epoch(self, uid):
+        val = self.db.get_setting(f"session_epoch:{uid}", 0)
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+    def bump_session_epoch(self, uid):
+        with self.db._lock:
+            next_ep = self.session_epoch(uid) + 1
+            self.db.set_setting(f"session_epoch:{uid}", next_ep)
+            return next_ep
+
+    def update_profile(self, uid, full_name):
+        self.get_user(uid)
+        name = (full_name or "").strip()
+        if not name or len(name) > 80:
+            raise Invalid("Full name must be 1 to 80 characters.")
+        self.db.update("users", uid, {"full_name": name})
         return self.get_user(uid)
 
     def change_password(self, uid, old, new):
-        u = self.db.one("SELECT * FROM users WHERE id = ?", (uid,))
-        if not u or not auth.verify_password(old or "", u["pw_hash"]):
-            raise Invalid("Current password is incorrect.")
-        if len(new or "") < 6:
-            raise Invalid("The new password needs at least 6 characters.")
-        self.db.update("users", uid, {"pw_hash": auth.hash_password(new)})
+        with self._auth_lock:
+            u = self.db.one("SELECT * FROM users WHERE id = ?", (uid,))
+            if not u or not auth.verify_password(old or "", u["pw_hash"]):
+                raise Invalid("Current password is incorrect.")
+            if len(new or "") < 6:
+                raise Invalid("The new password needs at least 6 characters.")
+            new_hash = auth.hash_password(new)
+            with self.db._lock:  # hash and epoch change together
+                self.db.conn.execute("UPDATE users SET pw_hash = ? WHERE id = ?", (new_hash, uid))
+                next_ep = self.session_epoch(uid) + 1
+                self.db.conn.execute("INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) "
+                                     "DO UPDATE SET value_json = excluded.value_json",
+                                     (f"session_epoch:{uid}", json.dumps(next_ep)))
+                self.db.conn.commit()
 
     # ------------------------------------------------------------------ ponds
     POND_FIELDS = ("name", "location", "setup", "stocked_at", "stocked_count", "archived")
@@ -196,6 +218,10 @@ class Services:
     # ------------------------------------------------------------------ rounds
     def create_round(self, pond_id, data, user, source="real"):
         pond = self.get_pond(pond_id)
+        capture_mode = data.get("capture_mode")
+        capture_mode = "single" if capture_mode is None else capture_mode
+        if capture_mode not in CAPTURE_MODES:
+            raise Invalid("Capture mode must be single or batch.")
         sampled_at = data.get("sampled_at") or _today()
         doc = data.get("days_of_culture")
         if doc in (None, "") and pond.get("stocked_at"):
@@ -204,9 +230,9 @@ class Services:
             "pond_id": pond_id, "sampled_at": sampled_at,
             "days_of_culture": float(doc) if doc not in (None, "") else None,
             "fish_count_n": data.get("fish_count_n") or pond.get("stocked_count"),
-            "board_mode": int(bool(data.get("board_mode", True))),
+            "board_mode": 0,  # no sampling board: every photo is screened directly
             "capture_condition": data.get("capture_condition"), "notes": data.get("notes"),
-            "created_by": user, "source": source})
+            "capture_mode": capture_mode, "created_by": user, "source": source})
         return self.get_round(rid)
 
     def _round_row(self, round_id):
@@ -222,6 +248,7 @@ class Services:
         snap = r.pop("snapshot_json")
         fish = self.db.all("SELECT * FROM fish WHERE round_id = ? ORDER BY id", (round_id,))
         r["fish"] = [self._fish_view(f) for f in fish]
+        r["batches"] = self._batches(round_id)
         r["assessment"] = json.loads(snap) if snap else self.round_assessment(round_id)
         return r
 
@@ -231,29 +258,26 @@ class Services:
             raise Invalid("A completed round cannot be edited.")
         values = {k: data[k] for k in ("sampled_at", "days_of_culture", "fish_count_n", "capture_condition", "notes")
                   if k in data}
-        if "board_mode" in data:
-            values["board_mode"] = int(bool(data["board_mode"]))
         self.db.update("rounds", round_id, values)
-        if "board_mode" in data:
-            for f in self.db.all("SELECT id FROM fish WHERE round_id = ?", (round_id,)):
-                self.reprocess_fish(f["id"])
         return self.get_round(round_id)
 
     def delete_round(self, round_id):
-        r = self._round_row(round_id)
-        if r["status"] != "draft":
-            raise Invalid("Only a draft round can be deleted.")
-        shutil.rmtree(self._round_dir(round_id), ignore_errors=True)
-        self.db.run("DELETE FROM rounds WHERE id = ?", (round_id,))
+        with self._round_lock:
+            r = self._round_row(round_id)
+            if r["status"] != "draft":
+                raise Invalid("Only a draft round can be deleted.")
+            shutil.rmtree(self._round_dir(round_id), ignore_errors=True)
+            self.db.run("DELETE FROM rounds WHERE id = ?", (round_id,))
 
     def complete_round(self, round_id):
-        r = self._round_row(round_id)
-        if r["status"] != "draft":
-            raise Invalid("This round is already completed.")
-        assessment = self.round_assessment(round_id)
-        self.db.update("rounds", round_id, {"status": "completed", "completed_at": time.time(),
-                                            "snapshot_json": json.dumps(assessment)})
-        return self.get_round(round_id)
+        with self._round_lock:
+            r = self._round_row(round_id)
+            if r["status"] != "draft":
+                raise Invalid("This round is already completed.")
+            assessment = self.round_assessment(round_id)
+            self.db.update("rounds", round_id, {"status": "completed", "completed_at": time.time(),
+                                                "snapshot_json": json.dumps(assessment)})
+            return self.get_round(round_id)
 
     def set_round_assessment(self, round_id, tech_health, tech_readiness, user):
         self._round_row(round_id)
@@ -301,6 +325,8 @@ class Services:
                         raise Invalid("Weight and length must be positive.")
                 values[k] = None if v == "" else v
         self.db.update("fish", fish_id, values)
+        if f["source"] == "real":
+            self._derive(fish_id)  # weight, length and K now come from these manual values
         return self.get_fish(fish_id)
 
     def delete_fish(self, fish_id):
@@ -325,6 +351,7 @@ class Services:
         return {"id": p["id"], "side": p["side"], "ok": bool(p["ok"]), "reasons": res.get("reasons", []),
                 "top": res.get("top"), "length_cm": res.get("length_cm"), "quality": res.get("quality"),
                 "board": res.get("board"), "outline_method": (res.get("outline") or {}).get("method"),
+                "batch": res.get("batch"),
                 "url": f"/api/photos/{p['id']}/raw",
                 "annotated_url": f"/api/photos/{p['id']}/annotated" if p.get("annotated_path") else None}
 
@@ -352,7 +379,7 @@ class Services:
         raw = d / f"fish{fish_id}_{side}_{stamp}.jpg"
         ann = d / f"fish{fish_id}_{side}_{stamp}_annotated.jpg"
         cv2.imwrite(str(raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
-        result = pipeline.process_photo(img, r["board_mode"], self.thresholds(), self.screener, self.seg_model, ann)
+        result = pipeline.process_photo(img, self.thresholds(), self.screener, ann)
         self.db.run("UPDATE photos SET current = 0 WHERE fish_id = ? AND side = ?", (fish_id, side))
         pid = self.db.insert("photos", {"fish_id": fish_id, "side": side, "path": str(raw),
                                         "annotated_path": str(ann) if result["annotated"] else None,
@@ -361,8 +388,165 @@ class Services:
         photo = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
         return {"photo": photo, "fish": fish}
 
+    # ------------------------------------------------------------------ batch photo mode
+    @property
+    def segmenter(self):
+        """The batch segmenter, loaded on the first batch photo so single-fish use never pays for it."""
+        if self._segmenter is None:
+            from .vision.segmentation import Segmenter
+
+            self._segmenter = Segmenter(self.settings.seg_weights)
+        return self._segmenter
+
+    def _batch_photo_rows(self, round_id):
+        rows = self.db.all("SELECT p.* FROM photos p JOIN fish f ON f.id = p.fish_id "
+                           "WHERE f.round_id = ? AND p.current = 1 ORDER BY p.id", (round_id,))
+        out = []
+        for p in rows:
+            batch = json.loads(p.get("result_json") or "{}").get("batch")
+            if batch:
+                out.append((p, batch))
+        return out
+
+    def _batches(self, round_id):
+        """One entry per batch photo of a round, oldest first, counted from the fish still in it."""
+        groups = {}
+        for p, b in self._batch_photo_rows(round_id):
+            g = groups.setdefault(b["id"], {"id": b["id"], "n": b["n"], "raw_url": f"/api/photos/{p['id']}/raw",
+                                             "annotated_url": f"/api/photos/{p['id']}/annotated"
+                                             if p.get("annotated_path") else None,
+                                             "fish_count": 0, "healthy_count": 0, "flagged_count": 0,
+                                             "reasons": json.loads(p["result_json"]).get("reasons", [])})
+            g["fish_count"] += 1
+            g["healthy_count"] += b.get("status") == pipeline.STATUS_HEALTHY
+            g["flagged_count"] += b.get("status") == pipeline.STATUS_FLAGGED
+        return sorted(groups.values(), key=lambda g: g["n"])
+
+    @staticmethod
+    def _batch_fish_result(result, f, batch):
+        """Per-fish photo result in the single-photo shape, so merging, status and the assessment work unchanged."""
+        top = {"cls": f["cls"], "conf": f["conf"]} if f["cls"] else None
+        return {"ok": True, "reasons": result["reasons"], "quality": result["quality"], "board": None,
+                "outline": None, "detections": [{**top, "box": f["box"]}] if top else [], "top": top,
+                "length_cm": None, "area_cm2": None, "annotated": result["annotated"],
+                "batch": {**batch, "index": f["index"], "box": f["box"], "seg_conf": f["seg_conf"],
+                          "status": f["status"], "fish_count": result["fish_count"]}}
+
+    def _unlink_upload(self, path, round_id):
+        """Remove a stored photo, but only inside this round's own folder (paths can come from a restored backup)."""
+        if not path:
+            return
+        p = Path(path).resolve()
+        if p.is_relative_to((self.settings.uploads_dir / f"round_{round_id}").resolve()):
+            p.unlink(missing_ok=True)
+
+    def _drop_fish(self, fish_id):
+        self.db.run("DELETE FROM fish WHERE id = ?", (fish_id,))
+
+    def _check_batch_round(self, round_id):
+        r = self._round_row(round_id)
+        if r["status"] != "draft":
+            raise Invalid("A completed round cannot be edited.")
+        if r.get("capture_mode") != "batch":
+            raise Invalid("This round takes single-fish photos.")
+
+    def upload_batch_photo(self, round_id, data):
+        """Batch photo: every tilapia found becomes a fish of this round (code B<n>-<index>).
+
+        The batch id and file names are reserved under the round lock; inference runs without it; the fish are
+        written under it again after re-checking that the round is still an open batch round.
+        """
+        self._check_batch_round(round_id)
+        try:
+            img = quality.load(data)
+        except Exception as exc:
+            raise Invalid("That file is not a readable photo.") from exc
+        with self._round_lock:
+            self._check_batch_round(round_id)
+            # Batch id = upload time in ms, bumped until unique; the raw file is written before the lock is
+            # released, so a concurrent upload sees it and never shares the id or the files.
+            taken = {b["id"] for b in self._batches(round_id)}
+            d = self._round_dir(round_id)
+            stamp = int(time.time() * 1000)
+            while str(stamp) in taken or (d / f"batch_{stamp}.jpg").exists():
+                stamp += 1
+            raw = d / f"batch_{stamp}.jpg"
+            ann = d / f"batch_{stamp}_annotated.jpg"
+            if not cv2.imwrite(str(raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90]):
+                raise Invalid("The photo could not be saved.")
+            gen = self._restore_gen
+        # Screening writes the annotation outside the photos folder; it is moved in only once the fish are kept,
+        # so an upload overtaken by a restore can never add to or overwrite the restored photos.
+        pending = self.settings.data_dir / ".pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        ann_tmp = pending / f"round{round_id}_batch_{stamp}_{threading.get_ident()}_annotated.jpg"
+
+        def discard():
+            if self._restore_gen != gen:  # the files left with the replaced photos folder; never touch restored ones
+                return
+            self._unlink_upload(raw, round_id)
+            self._unlink_upload(ann, round_id)
+
+        try:
+            result = pipeline.process_batch_photo(img, self.thresholds(), self.segmenter, self.screener, ann_tmp,
+                                                  seg_conf=BATCH_SEG_CONF)
+        except Exception:
+            ann_tmp.unlink(missing_ok=True)
+            discard()
+            raise
+        fids = []
+        with self._round_lock:
+            try:
+                if self._restore_gen != gen:
+                    raise Invalid("A backup was restored while the photo was being screened. Upload it again.")
+                try:  # completed or deleted while the photo was being screened
+                    self._check_batch_round(round_id)
+                except NotFound as exc:
+                    raise Invalid("The round was deleted while the photo was being screened.") from exc
+                if result["annotated"] and result["fish"]:
+                    ann_tmp.replace(ann)
+                batch = {"id": str(stamp), "n": max((b["n"] for b in self._batches(round_id)), default=0) + 1}
+                for f in result["fish"]:
+                    fid = self.db.insert("fish", {"round_id": round_id, "code": f"B{batch['n']}-{f['index']:02d}",
+                                                  "source": "real", "status": health.UNSCREENED})
+                    fids.append(fid)
+                    self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw),
+                                              "annotated_path": str(ann) if result["annotated"] else None, "ok": 1,
+                                              "result_json": json.dumps(self._batch_fish_result(result, f, batch))})
+                    self.reprocess_fish(fid)
+            except Exception:
+                for fid in fids:
+                    self._drop_fish(fid)
+                discard()
+                raise
+            finally:
+                ann_tmp.unlink(missing_ok=True)
+            if not fids:  # nothing refers to the photo: do not keep it
+                discard()
+            summary = {k: result[k] for k in ("fish_count", "healthy_count", "flagged_count", "fish", "reasons",
+                                              "quality")}
+            view = next((b for b in self._batches(round_id) if b["id"] == batch["id"]), None)
+            return {"batch": {**summary, "id": batch["id"], "n": batch["n"],
+                              "annotated_url": view["annotated_url"] if view else None,
+                              "raw_url": view["raw_url"] if view else None},
+                    "round": self.get_round(round_id)}
+
+    def delete_batch(self, round_id, batch_id):
+        with self._round_lock:
+            r = self._round_row(round_id)
+            if r["status"] != "draft":
+                raise Invalid("A completed round cannot be edited.")
+            rows = [(p, b) for p, b in self._batch_photo_rows(round_id) if b["id"] == str(batch_id)]
+            if not rows:
+                raise NotFound("Batch photo not found")
+            for p, _ in rows:
+                self._drop_fish(p["fish_id"])
+            self._unlink_upload(rows[0][0]["path"], round_id)
+            self._unlink_upload(rows[0][0]["annotated_path"], round_id)
+            return self.get_round(round_id)
+
     def reprocess_fish(self, fish_id):
-        """Re-run the pipeline over the stored photos (after a board-mode or cutoff change)."""
+        """Merge the stored photo results of a fish and derive its status."""
         f = self.db.one("SELECT * FROM fish WHERE id = ?", (fish_id,))
         photos = self.db.all("SELECT * FROM photos WHERE fish_id = ? AND current = 1", (fish_id,))
         results = [json.loads(p["result_json"]) for p in photos]
@@ -377,8 +561,9 @@ class Services:
         t = t or self.thresholds()
         model = model or self.active_weight_model()
         f = self.db.one("SELECT * FROM fish WHERE id = ?", (fish_id,))
+        # Photo length/area exist only on rounds from the sampling-board era; new rounds are measured by hand.
         w = weight.predict(model, f["length_cm"], f["area_cm2"])
-        k = health.condition_factor(w, f["length_cm"])
+        k = health.condition_factor(_first(f["scale_weight_g"], w), _first(f["ruler_length_cm"], f["length_cm"]))
         st = health.fish_status(f["cls"], f["conf"], k, t)
         self.db.update("fish", fish_id, {"est_weight_g": round(w, 1) if w is not None else None,
                                          "k": round(k, 3) if k is not None else None,
@@ -392,7 +577,8 @@ class Services:
     def photo_file(self, photo_id, kind):
         p = self.db.one("SELECT * FROM photos WHERE id = ?", (photo_id,))
         path = p and (p["annotated_path"] if kind == "annotated" else p["path"])
-        if not path or not Path(path).exists():
+        # Stored paths can come from a restored backup: only serve files inside the uploads folder.
+        if not path or self.settings.uploads_dir.resolve() not in Path(path).resolve().parents or not Path(path).exists():
             raise NotFound("Photo not found")
         return path
 
@@ -403,7 +589,7 @@ class Services:
         fish = self.db.all("SELECT * FROM fish WHERE round_id = ?", (round_id,))
         pond = self.get_pond(r["pond_id"])
         h = health.pond_status([f["status"] for f in fish], t)
-        weights = [f["est_weight_g"] for f in fish if f["est_weight_g"] is not None]
+        weights = [w for w in (_first(f["scale_weight_g"], f["est_weight_g"]) for f in fish) if w is not None]
         ks = [f["k"] for f in fish if f["k"] is not None]
         mean_k = round(sum(ks) / len(ks), 3) if ks else None
         size = harvest.size_stats(weights, t)
@@ -471,25 +657,11 @@ class Services:
             out.append({"pond": p, "latest": self._round_brief(latest) if latest else None,
                         "drafts": [r["id"] for r in rounds if r["status"] == "draft"],
                         "n_rounds": len(rounds)})
-        return {"ponds": out, "review_count": len(self.review_queue()["fish"]),
+        return {"ponds": out,
                 "screener": self.screener.info(), "weight_model": self.weight_model_info()["active"],
                 "thresholds_confirmed": bool(self.db.get_setting("thresholds_confirmed", False))}
 
-    # ------------------------------------------------------------------ technician
-    def review_queue(self):
-        fish = self.db.all(
-            "SELECT f.*, r.pond_id, r.sampled_at, r.status AS round_status, p.name AS pond_name FROM fish f "
-            "JOIN rounds r ON r.id = f.round_id JOIN ponds p ON p.id = r.pond_id "
-            "WHERE f.status IN (?, ?) AND f.tech_signs IS NULL ORDER BY f.status DESC, r.sampled_at DESC",
-            (health.REFER, health.WATCH))
-        rounds = self.db.all(
-            "SELECT r.*, p.name AS pond_name FROM rounds r JOIN ponds p ON p.id = r.pond_id "
-            "WHERE r.status = 'completed' AND (r.tech_health IS NULL OR r.tech_readiness IS NULL) "
-            "ORDER BY r.sampled_at DESC")
-        return {"fish": [{**self._fish_view(f), "pond_name": f["pond_name"], "sampled_at": f["sampled_at"]}
-                         for f in fish],
-                "rounds": [{**self._round_brief(r), "pond_name": r["pond_name"]} for r in rounds]}
-
+    # ------------------------------------------------------------------ verified label
     def review_fish(self, fish_id, signs, note, user):
         self.get_fish(fish_id)
         if signs not in TECH_SIGNS:
@@ -606,14 +778,23 @@ class Services:
         return load_benchmarks(self.settings.benchmarks_dir, self.screener.info())
 
     # ------------------------------------------------------------------ export / backup
-    def export_csv(self, kind):
+    def export_csv(self, kind, round_id=None):
         buf = io.StringIO()
         if kind == "fish":
-            rows = self.db.all(
+            sql = (
                 "SELECT p.name pond, r.id round_id, r.sampled_at, r.days_of_culture, f.code, f.source, f.cls, "
                 "f.conf, f.status, f.length_cm, f.area_cm2, f.est_weight_g, f.k, f.scale_weight_g, "
                 "f.ruler_length_cm, f.tech_signs, f.tech_note, f.sides FROM fish f JOIN rounds r ON r.id = f.round_id "
-                "JOIN ponds p ON p.id = r.pond_id ORDER BY r.sampled_at, f.id")
+                "JOIN ponds p ON p.id = r.pond_id"
+            )
+            params = ()
+            if round_id is not None:
+                if isinstance(round_id, bool) or not isinstance(round_id, int) or round_id <= 0:
+                    raise Invalid("round_id must be a positive integer.")
+                sql += " WHERE r.id = ?"
+                params = (round_id,)
+            sql += " ORDER BY r.sampled_at, f.id"
+            rows = self.db.all(sql, params)
         elif kind == "rounds":
             rows = []
             for r in self.db.all("SELECT r.*, p.name pond FROM rounds r JOIN ponds p ON p.id = r.pond_id "
@@ -632,57 +813,185 @@ class Services:
         out = io.BytesIO()
         with tempfile.TemporaryDirectory() as tmp:
             snap = Path(tmp) / "tilapiers.db"
-            dst = sqlite3.connect(snap)
-            with self.db._lock:
-                self.db.conn.backup(dst)
-            dst.close()
-            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-                z.write(snap, "tilapiers.db")
-                for f in self.settings.uploads_dir.rglob("*"):
-                    if f.is_file():
-                        z.write(f, "uploads/" + f.relative_to(self.settings.uploads_dir).as_posix())
+            # Photos are only deleted under the round lock, so holding it keeps every photo the snapshot refers to.
+            with self._round_lock:
+                dst = sqlite3.connect(snap)
+                with self.db._lock:
+                    self.db.conn.backup(dst)
+                dst.close()
+                with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.write(snap, "tilapiers.db")
+                    for f in self.settings.uploads_dir.rglob("*"):
+                        if f.is_file():
+                            z.write(f, "uploads/" + f.relative_to(self.settings.uploads_dir).as_posix())
         return out.getvalue()
 
+    def _session_epochs(self, conn):
+        out = {}
+        for key, value in conn.execute("SELECT key, value_json FROM settings WHERE key LIKE 'session_epoch:%'"):
+            try:
+                v = json.loads(value)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(v, int) and not isinstance(v, bool):
+                out[key] = v
+        return out
+
     def restore_zip(self, data):
+        """Replace all records and photos with a backup.
+
+        Everything is staged and checked first (inside the data folder, so the final moves are renames on one
+        disk); live data is touched only once the whole backup has been read without error, and the previous
+        photos folder is kept until the database copy has succeeded. Every account must log in again afterwards:
+        the session epochs are moved past both the live and the restored values, so no earlier cookie works.
+        """
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:
             raise Invalid("That file is not a Tilapiers backup (.zip).") from exc
+        infos = z.infolist()
         if "tilapiers.db" not in z.namelist():
             raise Invalid("The backup does not contain tilapiers.db.")
-        with tempfile.TemporaryDirectory() as tmp:
-            z.extract("tilapiers.db", tmp)
-            src = sqlite3.connect(Path(tmp) / "tilapiers.db")
+        if sum(i.file_size for i in infos) > MAX_RESTORE_EXPANDED_BYTES:
+            raise Invalid("The backup is too large to restore.")
+        data_dir = self.settings.data_dir
+        uploads = self.settings.uploads_dir
+        data_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=data_dir))
+        old_uploads = None
+        committed = False
+        try:
+            # 1. stage and check the database (migrated to the current schema and labels here, not live)
             try:
+                z.extract("tilapiers.db", staging)
+            except (zipfile.BadZipFile, zlib.error, OSError, EOFError) as exc:
+                raise Invalid("The backup database could not be read.") from exc
+            staged_db = staging / "tilapiers.db"
+            src = sqlite3.connect(staged_db)
+            try:
+                if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise Invalid("The backup database is damaged.")
                 if not src.execute("SELECT name FROM sqlite_master WHERE name = 'users'").fetchone():
                     raise Invalid("The backup database has no users table.")
-                if not src.execute("SELECT 1 FROM users WHERE role = 'admin' AND active = 1").fetchone():
-                    raise Invalid("The backup has no active administrator.")
-                with self.db._lock:
-                    src.backup(self.db.conn)
+                if not src.execute("SELECT 1 FROM users WHERE active = 1").fetchone():
+                    raise Invalid("The backup has no active user.")
+            except sqlite3.DatabaseError as exc:
+                raise Invalid("The backup database is damaged.") from exc
             finally:
                 src.close()
-        uploads = self.settings.uploads_dir
-        shutil.rmtree(uploads, ignore_errors=True)
-        uploads.mkdir(parents=True, exist_ok=True)
-        root = uploads.resolve()
-        for name in z.namelist():
-            if name.startswith("uploads/") and not name.endswith("/"):
-                target = (uploads / name[len("uploads/"):]).resolve()
+            try:
+                Database(staged_db, snapshot_before_migrate=False).close()
+            except sqlite3.DatabaseError as exc:
+                raise Invalid("The backup database is damaged.") from exc
+
+            # 2. stage every photo (zip-slip guard; a damaged entry aborts before anything live changes)
+            new_uploads = staging / "uploads"
+            new_uploads.mkdir()
+            root = new_uploads.resolve()
+            for info in infos:
+                name = info.filename
+                if not name.startswith("uploads/") or name.endswith("/"):
+                    continue
+                target = (new_uploads / name[len("uploads/"):]).resolve()
                 if root not in target.parents:
-                    continue  # zip-slip guard
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(z.read(name))
-        # photo paths in the restored DB point at this machine's uploads folder
-        for p in self.db.all("SELECT id, path, annotated_path FROM photos"):
-            vals = {}
-            for col in ("path", "annotated_path"):
-                if p[col]:
-                    parts = Path(p[col]).parts
-                    if "uploads" in parts:
-                        rel = Path(*parts[parts.index("uploads") + 1:])
-                        vals[col] = str(uploads / rel)
-            self.db.update("photos", p["id"], vals)
+                try:
+                    with z.open(info) as fin, open(target, "wb") as fout:
+                        shutil.copyfileobj(fin, fout)
+                except (zipfile.BadZipFile, zlib.error, OSError, EOFError) as exc:
+                    raise Invalid(f"The backup photo {name} could not be read.") from exc
+
+            # 3. finish the staged copy: same schema as the live one, every photo present, paths on this machine
+            src = sqlite3.connect(staged_db)
+            try:
+                self._check_restored_schema(src)
+                for pid, path, ann in src.execute("SELECT id, path, annotated_path FROM photos").fetchall():
+                    vals = []
+                    for col in (path, ann):
+                        if not col:
+                            vals.append(col)
+                            continue
+                        parts = Path(col.replace("\\", "/")).parts
+                        # the last "uploads" folder in the path: the data folder itself may sit under one
+                        cut = max((i for i, part in enumerate(parts[:-1]) if part == "uploads"), default=None)
+                        rel = Path(*parts[cut + 1:]) if cut is not None else None
+                        staged_file = (new_uploads / rel).resolve() if rel else None
+                        if staged_file is None or root not in staged_file.parents or not staged_file.is_file():
+                            raise Invalid("The backup is missing some of its photos.")
+                        vals.append(str(uploads / rel))
+                    src.execute("UPDATE photos SET path = ?, annotated_path = ? WHERE id = ?", (*vals, pid))
+                src.commit()
+            except sqlite3.DatabaseError as exc:
+                raise Invalid("The backup database is damaged.") from exc
+            finally:
+                src.close()
+
+            # 4. swap in, holding off logins, password changes and round edits until it is done
+            with self._auth_lock, self._round_lock, self.db._lock:
+                # no session issued before the restore stays valid (set on the staged copy, before it goes live)
+                src = sqlite3.connect(staged_db)
+                try:
+                    floor = max([0, *self._session_epochs(self.db.conn).values(),
+                                 *self._session_epochs(src).values()]) + 1
+                    src.executemany("INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) "
+                                    "DO UPDATE SET value_json = excluded.value_json",
+                                    [(f"session_epoch:{uid}", json.dumps(floor))
+                                     for (uid,) in src.execute("SELECT id FROM users").fetchall()])
+                    src.commit()
+                finally:
+                    src.close()
+
+                if uploads.exists():
+                    old_uploads = data_dir / f".uploads-before-restore-{int(time.time() * 1000)}"
+                    try:
+                        uploads.rename(old_uploads)
+                    except OSError as exc:  # e.g. Windows: a photo is open in another program
+                        old_uploads = None
+                        raise Invalid("A photo is in use by another program. Close it and try the restore "
+                                      "again.") from exc
+                try:
+                    new_uploads.rename(uploads)
+                    staged = Database(staged_db, snapshot_before_migrate=False)
+                    try:
+                        staged.conn.backup(self.db.conn)
+                    finally:
+                        staged.close()
+                except Exception:
+                    self._put_uploads_back(uploads, old_uploads, staging)
+                    raise
+                committed = True
+                self._restore_gen += 1
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            # the previous photos are deleted only once the restore is in; after a failed put-back they stay
+            if committed and old_uploads is not None:
+                shutil.rmtree(old_uploads, ignore_errors=True)
+
+    def _check_restored_schema(self, conn):
+        """Every live table and column must exist in the restored database, or the copy would break the app."""
+        for (table,) in self.db.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
+                                             "AND name NOT LIKE 'sqlite_%'").fetchall():
+            # (column, primary-key position) and the foreign keys, so a table that lost its keys is refused too
+            live = {(r[1], r[5]) for r in self.db.conn.execute(f'PRAGMA table_info("{table}")')}
+            restored = {(r[1], r[5]) for r in conn.execute(f'PRAGMA table_info("{table}")')}
+            live_fk = {(r[2], r[3], r[4], r[6]) for r in self.db.conn.execute(f'PRAGMA foreign_key_list("{table}")')}
+            restored_fk = {(r[2], r[3], r[4], r[6]) for r in conn.execute(f'PRAGMA foreign_key_list("{table}")')}
+            if not (live <= restored and live_fk <= restored_fk):
+                raise Invalid("The backup database does not match this version of Tilapiers.")
+
+    @staticmethod
+    def _put_uploads_back(uploads, old_uploads, staging):
+        """Undo the photos-folder swap. The previous folder is only ever renamed, never deleted, here."""
+        if old_uploads is None:
+            return
+        try:
+            if uploads.exists():
+                uploads.rename(staging / "uploads-discarded")
+            old_uploads.rename(uploads)
+        except OSError:
+            log.exception("Restore failed and the previous photos could not be put back; they are kept in %s",
+                          old_uploads)
 
     # ------------------------------------------------------------------ content
     def list_content(self):
