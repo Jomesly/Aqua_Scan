@@ -19,6 +19,7 @@ backend/data/
 *.db
 *.db-wal
 *.db-shm
+*.db.pre-migrate-*
 weights/
 runs/
 
@@ -31,6 +32,8 @@ Thumbs.db
 
 # Browser test artifacts
 .playwright-mcp/
+frontend/test-results/
+frontend/playwright-report/
 
 # Agent scratch
 .superpowers/
@@ -38,3 +41,4 @@ Thumbs.db
 # Model weights: only the team's screening model is committed
 backend/models/*.pt
 !backend/models/yolov8s_best.pt
+!backend/models/yolo11s_batch_seg.pt

@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, LogIn, Scale, ShieldCheck, Sprout } from 'lucide-react';
 import { FishMark, ThemeToggle } from '../components/Shell';
 import { Button, Field, Notice } from '../components/ui';
-import { ROLE_LABEL, useAuth } from '../lib/auth';
+import { useAuth } from '../lib/auth';
 
 export default function Login() {
   const { user, system, login } = useAuth();
@@ -41,7 +41,7 @@ export default function Login() {
           <h2>Fish health, weight and harvest readiness for outdoor Nile tilapia ponds.</h2>
           <ul>
             <li><ShieldCheck size={18} aria-hidden="true" />Flags visible skin defects on each sampled fish: skin erosion and red sores</li>
-            <li><Scale size={18} aria-hidden="true" />Estimates weight from a photo on the measuring board</li>
+            <li><Scale size={18} aria-hidden="true" />Tracks weight and condition from your scale and ruler</li>
             <li><Sprout size={18} aria-hidden="true" />Tracks growth toward harvest size, round by round</li>
           </ul>
         </div>
@@ -57,7 +57,7 @@ export default function Login() {
           </div>
           <div>
             <h1>Log in</h1>
-            <p className="muted login-lede">Use the account your administrator set up for you.</p>
+            <p className="muted login-lede">Sign in with your operator account.</p>
           </div>
           <form onSubmit={submit} className="stack" noValidate>
             <Field label="Username" htmlFor="username">
@@ -73,12 +73,12 @@ export default function Login() {
           </form>
           {system?.demo_accounts?.length > 0 && (
             <div className="demo-accounts">
-              <p className="subtle">Demo accounts. Tap one to fill in the form:</p>
+              <p className="subtle">Demo account. Tap it to fill in the form:</p>
               <div className="row wrap">
                 {system.demo_accounts.map((a) => (
                   <button key={a.username} type="button" className="btn sm"
                     onClick={() => setForm({ username: a.username, password: a.password })}>
-                    {ROLE_LABEL[a.role]}
+                    Operator
                   </button>
                 ))}
               </div>
