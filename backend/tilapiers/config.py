@@ -46,6 +46,7 @@ class Settings:
     secret_key: str
     benchmarks_dir: Path = MODELS_DIR / "benchmarks"
     seg_weights: Path | None = MODELS_DIR / "yolo11s_batch_seg.pt"
+    secure_cookie: bool = False
 
     @classmethod
     def from_env(cls, **overrides):
@@ -59,6 +60,7 @@ class Settings:
             demo=_bool("TILAPIERS_DEMO"),
             yolo_weights=_path(os.environ.get("TILAPIERS_YOLO_WEIGHTS")) or MODELS_DIR / "yolov8s_best.pt",
             seg_weights=_path(os.environ.get("TILAPIERS_SEG_WEIGHTS")) or MODELS_DIR / "yolo11s_batch_seg.pt",
+            secure_cookie=_bool("TILAPIERS_SECURE_COOKIE"),
             # A random key means sessions end when the server restarts; set one in .env to keep them.
             secret_key=os.environ.get("TILAPIERS_SECRET_KEY") or secrets.token_hex(32),
         )

@@ -1,16 +1,17 @@
-"""Per-photo and per-fish processing (paper Figures 4, 9 and 10).
+"""Per-photo, batch, and Smart Capture processing (paper Figures 4, 9 and 10).
 
-quality check -> disease screening on the whole photo -> annotated photo. There
-is no sampling board: length and weight come from the manual ruler and scale
-fields, never from the photo. Quality problems are reported as notes; the photo
-is still screened.
+quality check -> disease screening / segmentation -> annotated photo. There is no
+sampling board: length and weight come from the manual ruler and scale fields, never
+from the photo. Quality problems are reported as notes; the photo is still processed.
 """
+
+import time
 
 import cv2
 import numpy as np
 
 from ..rules.health import EROSION, HEALTHY, RED_SORES
-from . import quality
+from . import counting, quality
 
 COLORS = {HEALTHY: (80, 160, 40), RED_SORES: (30, 30, 200), EROSION: (20, 120, 230)}
 
@@ -23,15 +24,23 @@ def _tag(img, text, x, y, color):
     cv2.putText(img, text, (x + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
 
 
-def process_photo(img, t, screener, annotated_path):
-    q = quality.assess(img)
+def process_photo(img, t, screener, annotated_path, dets=None, q=None, screen_ms=None):
+    t0 = time.perf_counter()
+    q = q if q is not None else quality.assess(img)
     reasons = [f"Quality note: {r}" for r in q["reasons"]]
 
-    if not screener.available:
+    if dets is not None:
+        if not dets:
+            reasons.append(f"No fish class above the detection threshold ({t.det_conf:.0%}): fish not screened.")
+        s_ms = screen_ms if screen_ms is not None else 0.0
+    elif not screener.available:
         dets = []
+        s_ms = 0.0
         reasons.append("Screening model unavailable: fish not screened.")
     else:
+        ts = time.perf_counter()
         dets = screener.predict(img, t.det_conf)
+        s_ms = (time.perf_counter() - ts) * 1000.0
         if not dets:
             reasons.append(f"No fish class above the detection threshold ({t.det_conf:.0%}): fish not screened.")
     # A defect box wins over a whole-fish Healthy box in the same photo, as it does
@@ -50,10 +59,12 @@ def process_photo(img, t, screener, annotated_path):
         color = COLORS.get(d["cls"], (200, 200, 200))
         cv2.rectangle(vis, (x1, y1), (x2, y2), color, 3 if d is best else 1)
         _tag(vis, f"{d['cls']} {d['conf']:.0%}", x1, y1, color)
-    cv2.imwrite(str(annotated_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    annotated = bool(cv2.imwrite(str(annotated_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 85]))
+    total_ms = (time.perf_counter() - t0) * 1000.0
+    inference_ms = {"segment": 0.0, "screen": round(s_ms, 1), "total": round(max(total_ms, s_ms), 1)}
 
     return {"ok": True, "reasons": reasons, "quality": q, "board": None, "outline": None, "detections": dets,
-            "top": top, "length_cm": None, "area_cm2": None, "annotated": True}
+            "top": top, "length_cm": None, "area_cm2": None, "annotated": annotated, "inference_ms": inference_ms}
 
 
 def merge_sides(results):
@@ -132,7 +143,18 @@ def _tag_size(text):
     return tw + 10, th + base + 8, th, base
 
 
-def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45):
+def _predict_seg(segmenter, img, seg_conf):
+    """Call segmenter.predict, requesting up to PRE_CAP_MAX when supported (preserving simple fake signatures)."""
+    from .segmentation import PRE_CAP_MAX
+
+    try:
+        return segmenter.predict(img, seg_conf, cap=PRE_CAP_MAX)
+    except TypeError:
+        return segmenter.predict(img, seg_conf)
+
+
+def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45,
+                        *, raw_fish=None, found=None, post=None, q=None, seg_ms=None):
     """Batch photo: identify and count every tilapia with the segmenter. No lesion screening.
 
     Quality problems are notes; nothing is rejected. `t` keeps the call shape of
@@ -140,28 +162,48 @@ def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45):
     """
     from .segmentation import MAX_BATCH_FISH
 
-    q = quality.assess(img)
+    t0 = time.perf_counter()
+    h_img, w_img = img.shape[:2]
+    q = q if q is not None else quality.assess(img)
     reasons = [f"Quality note: {r}" for r in q["reasons"]]
-    fish, found = [], 0
-    if not segmenter.available:
-        reasons.append("Batch model unavailable: fish not counted.")
-    else:
-        fish, found = segmenter.predict(img, seg_conf)
+    fish = []
+    segment_time_ms = seg_ms if seg_ms is not None else 0.0
+
+    if post is not None:
+        kept = list(post["fish"])
+        found = len(kept) if found is None else found
+        fish = kept[:MAX_BATCH_FISH]
         if not fish:
             reasons.append(f"No tilapia found above the batch threshold ({seg_conf:.0%}): "
                            "spread the fish out on a plain surface and retake.")
-        if found > MAX_BATCH_FISH:
-            reasons.append(f"Showing the {MAX_BATCH_FISH} clearest fish of {found} found.")
+    elif not segmenter.available:
+        found = 0
+        reasons.append("Batch model unavailable: fish not counted.")
+    else:
+        if raw_fish is None:
+            ts = time.perf_counter()
+            raw_fish, found = _predict_seg(segmenter, img, seg_conf)
+            segment_time_ms = (time.perf_counter() - ts) * 1000.0
+        elif found is None:
+            found = len(raw_fish)
+        pp = counting.postprocess(raw_fish, [], w_img, h_img)
+        fish = pp["fish"][:MAX_BATCH_FISH]
+        if not fish:
+            reasons.append(f"No tilapia found above the batch threshold ({seg_conf:.0%}): "
+                           "spread the fish out on a plain surface and retake.")
 
-    out = [{**f, "index": i} for i, f in enumerate(_reading_order(fish, img.shape[0]), start=1)]
+    if found and found > MAX_BATCH_FISH:
+        reasons.append(f"Showing the {MAX_BATCH_FISH} clearest fish of {found} found.")
 
-    long_side = max(img.shape[:2])
+    out = [{**f, "index": i} for i, f in enumerate(_reading_order(fish, h_img), start=1)]
+
+    long_side = max(h_img, w_img)
     s = 1280 / long_side if long_side > 1280 else 960 / long_side if long_side < 960 else 1.0
 
     def half_up(v):  # halves round up (not banker's rounding), matching the mobile app's annotated size
         return max(1, int(np.floor(v + 0.5)))
 
-    vis = cv2.resize(img, (half_up(img.shape[1] * s), half_up(img.shape[0] * s)),
+    vis = cv2.resize(img, (half_up(w_img * s), half_up(h_img * s)),
                      interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA) if s != 1 else img.copy()
     vh, vw = vis.shape[:2]
     for f in out:
@@ -182,8 +224,168 @@ def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45):
         cv2.putText(vis, tx, (x0 + 5, y1 - base - 4), cv2.FONT_HERSHEY_SIMPLEX, TAG_FONT_SCALE,
                     (255, 255, 255), 2, cv2.LINE_AA)
     annotated = bool(cv2.imwrite(str(annotated_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 85]))
+    total_ms = (time.perf_counter() - t0) * 1000.0
+    inference_ms = {
+        "segment": round(segment_time_ms, 1),
+        "screen": 0.0,
+        "total": round(max(total_ms, segment_time_ms), 1),
+    }
 
-    public = [{"index": f["index"], "box": [round(v, 1) for v in f["box"]], "seg_conf": round(f["seg_conf"], 4),
-               "cls": BATCH_CLASS, "conf": round(f["seg_conf"], 4), "status": STATUS_COUNTED} for f in out]
+    public = [{"index": f["index"], "box": [round(float(v), 1) for v in f["box"]],
+               "seg_conf": round(float(f["seg_conf"]), 4),
+               "cls": BATCH_CLASS, "conf": round(float(f["seg_conf"]), 4),
+               "status": STATUS_COUNTED} for f in out]
     return {"ok": True, "fish_count": len(public), "fish": public, "annotated": annotated, "reasons": reasons,
-            "quality": q}
+            "quality": q, "inference_ms": inference_ms}
+
+
+# ------------------------------------------------------------------ Smart Capture (auto-detect)
+NONE_TIPS = [
+    "Hold the phone straight above the fish in even light.",
+    "For one fish, fill most of the frame including the tail fin.",
+    "For a group photo, lay fish side by side on a plain surface.",
+]
+
+
+def process_capture(img, t, segmenter, screener, annotated_path, seg_conf=0.45, force_mode="auto"):
+    """Unified Smart Capture pipeline: auto-routes to none, single, or batch (or honors force_mode)."""
+    t0 = time.perf_counter()
+    h_img, w_img = img.shape[:2]
+    q = quality.assess(img)
+    forced = force_mode in ("single", "batch")
+
+    if force_mode == "single":
+        single_res = process_photo(img, t, screener, annotated_path, q=q)
+        return {
+            "detected_mode": "single",
+            "forced": True,
+            "route_reason": None,
+            "inference_ms": single_res["inference_ms"],
+            "quality": q,
+            "reasons": single_res["reasons"],
+            "tips": [],
+            "single": single_res,
+            "batch": None,
+        }
+
+    if force_mode == "batch":
+        batch_res = process_batch_photo(img, t, segmenter, annotated_path, seg_conf=seg_conf, q=q)
+        if batch_res["fish_count"] == 0:
+            tips = list(q["reasons"]) + list(NONE_TIPS)
+            return {
+                "detected_mode": "none",
+                "forced": True,
+                "route_reason": None,
+                "inference_ms": {
+                    "segment": batch_res["inference_ms"]["segment"],
+                    "screen": 0.0,
+                    "total": round((time.perf_counter() - t0) * 1000.0, 1),
+                },
+                "quality": q,
+                "reasons": batch_res["reasons"],
+                "tips": tips,
+                "single": None,
+                "batch": None,
+            }
+        return {
+            "detected_mode": "batch",
+            "forced": True,
+            "route_reason": None,
+            "inference_ms": batch_res["inference_ms"],
+            "quality": q,
+            "reasons": batch_res["reasons"],
+            "tips": [],
+            "single": None,
+            "batch": batch_res,
+        }
+
+    # Auto mode: run segmenter + whole-photo screener once and reuse both results
+    raw_fish, found = [], 0
+    seg_ms = 0.0
+    if segmenter and segmenter.available:
+        ts = time.perf_counter()
+        raw_fish, found = _predict_seg(segmenter, img, seg_conf)
+        seg_ms = (time.perf_counter() - ts) * 1000.0
+
+    whole_dets = []
+    screen_ms = 0.0
+    if screener and screener.available:
+        ts = time.perf_counter()
+        whole_dets = screener.predict(img, t.det_conf)
+        screen_ms = (time.perf_counter() - ts) * 1000.0
+
+    post = counting.postprocess(raw_fish, whole_dets, w_img, h_img)
+    mode, route_reason = counting.route_with_reason(
+        post["fish"],
+        whole_dets,
+        img_w=w_img,
+        img_h=h_img,
+        segmenter_available=bool(segmenter and segmenter.available),
+        screener_available=bool(screener and screener.available),
+        min_lesion_conf=t.det_conf,
+    )
+
+    if mode == "none":
+        reasons = [f"Quality note: {r}" for r in q["reasons"]]
+        if not (segmenter and segmenter.available) and not (screener and screener.available):
+            reasons.append("Screening and counting models are unavailable.")
+        else:
+            reasons.append("No tilapia detected in this photo. Retake with the fish clearly visible.")
+        tips = list(q["reasons"]) + list(NONE_TIPS)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        return {
+            "detected_mode": "none",
+            "forced": forced,
+            "route_reason": None,
+            "inference_ms": {"segment": round(seg_ms, 1), "screen": round(screen_ms, 1), "total": round(total_ms, 1)},
+            "quality": q,
+            "reasons": reasons,
+            "tips": tips,
+            "single": None,
+            "batch": None,
+        }
+
+    if mode == "single":
+        single_res = process_photo(img, t, screener, annotated_path,
+                                   dets=whole_dets if (screener and screener.available) else None,
+                                   q=q, screen_ms=screen_ms)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        single_res["inference_ms"] = {
+            "segment": round(seg_ms, 1),
+            "screen": round(screen_ms, 1),
+            "total": round(max(total_ms, seg_ms + screen_ms), 1),
+        }
+        return {
+            "detected_mode": "single",
+            "forced": forced,
+            "route_reason": route_reason,
+            "inference_ms": single_res["inference_ms"],
+            "quality": q,
+            "reasons": single_res["reasons"],
+            "tips": [],
+            "single": single_res,
+            "batch": None,
+        }
+
+    # mode == "batch": Tilapia-only Stage-1 batch counting (no per-fish lesion screening)
+    batch_res = process_batch_photo(
+        img, t, segmenter, annotated_path,
+        seg_conf=seg_conf, found=found, post=post, q=q, seg_ms=seg_ms,
+    )
+    total_ms = (time.perf_counter() - t0) * 1000.0
+    batch_res["inference_ms"] = {
+        "segment": round(seg_ms, 1),
+        "screen": round(screen_ms, 1),
+        "total": round(max(total_ms, seg_ms + screen_ms), 1),
+    }
+    return {
+        "detected_mode": "batch",
+        "forced": forced,
+        "route_reason": None,
+        "inference_ms": batch_res["inference_ms"],
+        "quality": q,
+        "reasons": batch_res["reasons"],
+        "tips": [],
+        "single": None,
+        "batch": batch_res,
+    }

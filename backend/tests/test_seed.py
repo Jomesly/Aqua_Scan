@@ -1,3 +1,6 @@
+import ast
+import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -5,7 +8,7 @@ from fakes import FakeScreener
 
 from tilapiers.auth import verify_password
 from tilapiers.db import Database
-from tilapiers.seed import seed_base
+from tilapiers.seed import ABOUT, FAQS, LEGACY_SEED_SHA256, seed_base
 from tilapiers.services import Services
 
 
@@ -100,3 +103,37 @@ def test_seed_replaces_unedited_legacy_help_and_keeps_edited_content(settings):
     seed_base(svc)
     kept = svc.get_content("faqs")
     assert (kept["title"], kept["body_md"]) == ("Our FAQ", edited_legacy.replace("Refer to technician", "Needs action"))
+
+
+def test_64fa77c_seed_pages_upgrade_and_operator_edits_survive(settings):
+    source = subprocess.check_output(
+        ["git", "show", "64fa77c:backend/tilapiers/seed.py"], cwd=LEGACY_SEED_DIR.parents[2], timeout=30,
+    ).decode("utf-8")
+    bodies = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"FAQS", "ABOUT"}:
+                bodies[name.lower()] = ast.literal_eval(node.value)
+    assert set(bodies) == {"faqs", "about"}
+    hashes = {hashlib.sha256(body.encode("utf-8")).hexdigest() for body in bodies.values()}
+    assert hashes <= LEGACY_SEED_SHA256
+
+    settings.data_dir.mkdir()
+    svc = Services(Database(settings.db_path), settings, FakeScreener())
+    for key, body in bodies.items():
+        svc.set_content(key, "Previous seed title", body)
+    svc.db.migrate_legacy()
+    seed_base(svc)
+    for key, expected in (("faqs", FAQS), ("about", ABOUT)):
+        upgraded = svc.get_content(key)["body_md"]
+        assert upgraded == expected != bodies[key]
+        edited = bodies[key] + "\nOur operator's fish sampling notes."
+        svc.set_content(key, "Local field guide", edited)
+    assert "CS 401 – Thesis 2" in ABOUT
+    assert "How Smart Capture (auto-detect) works" in FAQS
+    seed_base(svc)
+    for key, body in bodies.items():
+        page = svc.get_content(key)
+        assert page["title"] == "Local field guide"
+        assert page["body_md"] == body + "\nOur operator's fish sampling notes."

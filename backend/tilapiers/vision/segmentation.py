@@ -1,7 +1,7 @@
-"""Batch fish segmenter (YOLO11s-seg, one class: tilapia) for batch photo mode.
+"""Batch fish segmenter (YOLO11s-seg, one class: tilapia) for batch photo and Smart Capture modes.
 
-Stage 1 of `pipeline.process_batch_photo()`. Masks come back as polygons and are drawn at crop size,
-so a 12 MP photo with 50 fish never holds 50 full-size masks in memory.
+Stage 1 of `pipeline.process_batch_photo()` and `pipeline.process_capture()`. Masks come back as
+polygons and are drawn at crop size, so a high-resolution photo never holds full-size masks in memory.
 """
 
 import logging
@@ -12,12 +12,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .counting import box_frac, edges_touched
+
 log = logging.getLogger(__name__)
 
 SEG_CONF = 0.45
 NMS_IOU = 0.55
 MAX_BATCH_FISH = 50
 PRE_CAP_MAX = 300
+MAX_SEG_LONG_SIDE = 1280
 CROP_PAD = 0.06
 IMGSZ = 640
 
@@ -70,36 +73,79 @@ class Segmenter:
             log.exception("Could not load batch segmentation model")
             self.error = f"Could not load model: {exc}"
 
-    def predict(self, img_bgr, conf=SEG_CONF):
-        """Every tilapia in the photo, highest confidence first, capped at 50.
+    def predict(self, img_bgr, conf=SEG_CONF, cap=MAX_BATCH_FISH):
+        """Every tilapia in the photo, highest confidence first, bounded by `cap`.
 
-        Returns (fish, found): fish = [{box, seg_conf, rect, mask}] with mask uint8 at rect size; found = fish
-        after NMS before the cap.
+        Downscales oversized inputs to <= 1280 px long side before running `retina_masks=True` so
+        mask tensors stay memory-bounded, then rescales boxes and polygons back to photo pixels.
+        Returns (fish, found).
         """
         if not self.available:
             return [], 0
         h, w = img_bgr.shape[:2]
+        long_side = max(h, w)
+        if long_side > MAX_SEG_LONG_SIDE:
+            scale = MAX_SEG_LONG_SIDE / long_side
+            work = cv2.resize(img_bgr, (max(1, round(w * scale)), max(1, round(h * scale))),
+                              interpolation=cv2.INTER_AREA)
+            inv_x = w / work.shape[1]
+            inv_y = h / work.shape[0]
+        else:
+            work = img_bgr
+            inv_x = inv_y = 1.0
+
         with self._lock:  # Ultralytics models are not thread-safe
-            res = self._model.predict(img_bgr, conf=conf, iou=NMS_IOU, max_det=PRE_CAP_MAX, imgsz=IMGSZ,
-                                      verbose=False)[0]
+            res = self._model.predict(
+                work,
+                conf=conf,
+                iou=NMS_IOU,
+                max_det=PRE_CAP_MAX,
+                imgsz=IMGSZ,
+                retina_masks=True,
+                verbose=False,
+            )[0]
         if res.boxes is None or res.masks is None:
+            del res
             return [], 0
-        boxes = res.boxes.xyxy.cpu().numpy().tolist()
+        raw_boxes = res.boxes.xyxy.cpu().numpy().tolist()
         confs = res.boxes.conf.cpu().numpy().tolist()
-        polygons = res.masks.xy
-        found = len(boxes)
+        polygons = [np.asarray(p, dtype=np.float64) for p in res.masks.xy]
+        del res  # release full-resolution retina mask tensors immediately
+
+        found = len(raw_boxes)
+        img_area = float(w) * float(h)
         fish = []
-        for box, score, poly in list(zip(boxes, confs, polygons))[:MAX_BATCH_FISH]:
-            box = [min(max(box[0], 0.0), w), min(max(box[1], 0.0), h), min(max(box[2], 0.0), w),
-                   min(max(box[3], 0.0), h)]
-            rect = crop_rect(box, w, h)
+        limit = cap if cap is not None else PRE_CAP_MAX
+        for box, score, poly in list(zip(raw_boxes, confs, polygons))[:limit]:
+            sx0 = min(max(box[0] * inv_x, 0.0), float(w))
+            sy0 = min(max(box[1] * inv_y, 0.0), float(h))
+            sx1 = min(max(box[2] * inv_x, 0.0), float(w))
+            sy1 = min(max(box[3] * inv_y, 0.0), float(h))
+            scaled_box = [sx0, sy0, sx1, sy1]
+            rect = crop_rect(scaled_box, w, h)
             if not rect[2] or not rect[3]:
                 continue
-            mask = polygon_crop_mask(poly, rect, box)
+            if len(poly) >= 3 and (inv_x != 1.0 or inv_y != 1.0):
+                poly = poly * np.array([inv_x, inv_y], dtype=np.float64)
+            mask = polygon_crop_mask(poly, rect, scaled_box)
             if not mask.any():
                 continue
-            fish.append({"box": box, "seg_conf": float(score), "rect": rect, "mask": mask})
+            mask_frac = float(np.count_nonzero(mask)) / img_area if img_area > 0 else 0.0
+            fish.append({
+                "box": scaled_box,
+                "seg_conf": float(score),
+                "rect": rect,
+                "mask": mask,
+                "box_frac": box_frac(scaled_box, w, h),
+                "mask_frac": mask_frac,
+                "edges_touched": edges_touched(scaled_box, w, h),
+            })
         return fish, found
 
     def info(self):
-        return {"name": self.name, "available": self.available, "error": self.error}
+        return {
+            "name": self.name,
+            "available": self.available,
+            "error": self.error,
+            "path": str(self.path) if self.path else None,
+        }

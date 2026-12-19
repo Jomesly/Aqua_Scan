@@ -14,6 +14,7 @@ import Ponds from './pages/Ponds';
 import Pond from './pages/Pond';
 import NewRound from './pages/NewRound';
 import Round from './pages/Round';
+import History from './pages/History';
 import Evaluation from './pages/Evaluation';
 import Settings from './pages/Settings';
 import ContentPage from './pages/ContentPage';
@@ -32,6 +33,7 @@ const router = createBrowserRouter([
       { path: 'ponds/:pondId', element: <Pond /> },
       { path: 'sample', element: <NewRound /> },
       { path: 'rounds/:roundId', element: <Round /> },
+      { path: 'history', element: <History /> },
       { path: 'review', element: <Navigate to="/" replace /> },
       { path: 'evaluation', element: <Evaluation /> },
       { path: 'settings', element: <Settings /> },

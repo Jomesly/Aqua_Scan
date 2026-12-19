@@ -91,7 +91,7 @@ export default function Pond() {
         <div className="grid-2">
           <Card title="Health status" hint={`Round of ${fmtDate(latest.sampled_at)}`}>
             <HealthBadge value={a.health.status} size="lg" />
-            {a.capture_mode === 'batch' ? (
+            {a.capture_mode === 'batch' || a.health.status === 'Count only' ? (
               <>
                 <p className="batch-answer" style={{ marginTop: 12 }}>{formatBatchAnswer({ fish_count: a.summary?.tilapia_count ?? a.summary?.n_fish })}</p>
                 <p className="small muted">{BATCH_SCREENING_NOTE}</p>

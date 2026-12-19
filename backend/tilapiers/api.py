@@ -3,13 +3,13 @@
 import time
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, StrictInt
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
 
 from . import auth
-from .services import Invalid, NotFound
+from .services import Conflict, Invalid, NotFound
 
 router = APIRouter(prefix="/api")
 
@@ -46,6 +46,8 @@ def call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except NotFound as exc:
         raise HTTPException(404, str(exc))
+    except Conflict as exc:
+        raise HTTPException(409, str(exc))
     except Invalid as exc:
         raise HTTPException(400, str(exc))
 
@@ -64,8 +66,14 @@ def login(body: LoginIn, request: Request, response: Response):
         raise HTTPException(401, "Wrong username or password.")
     user, ep = found
     token = request.app.state.sessions.issue(user["id"], ep)
-    response.set_cookie(auth.COOKIE, token, max_age=auth.MAX_AGE_S,
-                        httponly=True, samesite="lax")
+    response.set_cookie(
+        auth.COOKIE,
+        token,
+        max_age=auth.MAX_AGE_S,
+        httponly=True,
+        samesite="lax",
+        secure=bool(request.app.state.settings.secure_cookie),
+    )
     response.headers["Cache-Control"] = "no-store"
     return user
 
@@ -77,7 +85,8 @@ def logout(request: Request, response: Response):
         uid, ep = parsed
         if ep == svc(request).session_epoch(uid):
             svc(request).bump_session_epoch(uid)
-    response.delete_cookie(auth.COOKIE)
+    response.delete_cookie(auth.COOKIE, httponly=True, samesite="lax",
+                           secure=bool(request.app.state.settings.secure_cookie))
     return {"ok": True}
 
 
@@ -94,7 +103,8 @@ class PasswordIn(BaseModel):
 @router.post("/profile/password")
 def change_password(body: PasswordIn, request: Request, response: Response, user=Depends(current_user)):
     call(svc(request).change_password, user["id"], body.current_password, body.new_password)
-    response.delete_cookie(auth.COOKIE)
+    response.delete_cookie(auth.COOKIE, httponly=True, samesite="lax",
+                           secure=bool(request.app.state.settings.secure_cookie))
     return {"ok": True}
 
 
@@ -162,7 +172,7 @@ class RoundIn(BaseModel):
     fish_count_n: Optional[int] = Field(default=None, ge=0)
     capture_condition: Optional[str] = None
     notes: Optional[str] = None
-    capture_mode: Literal["single", "batch"] = "single"
+    capture_mode: Literal["single", "batch", "auto"] = "auto"
 
 
 class RoundPatch(BaseModel):
@@ -171,6 +181,18 @@ class RoundPatch(BaseModel):
     fish_count_n: Optional[int] = Field(default=None, ge=0)
     capture_condition: Optional[str] = None
     notes: Optional[str] = None
+
+
+@router.get("/rounds")
+def list_rounds(
+    request: Request,
+    pond_id: Optional[int] = Query(default=None, ge=1),
+    status: Optional[Literal["draft", "completed"]] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _=Depends(current_user),
+):
+    return call(svc(request).list_rounds, pond_id=pond_id, status=status, limit=limit, offset=offset)
 
 
 @router.post("/rounds", status_code=201)
@@ -228,7 +250,34 @@ async def upload_photo(fish_id: int, side: str, request: Request, file: UploadFi
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
         raise HTTPException(413, "Photo is larger than 20 MB.")
-    return call(svc(request).upload_photo, fish_id, side, data)
+    if not data:
+        raise HTTPException(400, "That file is empty.")
+    return await run_in_threadpool(call, svc(request).upload_photo, fish_id, side, data)
+
+
+@router.post("/rounds/{round_id}/capture")
+async def capture_photo(
+    round_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    force_mode: Literal["auto", "single", "batch"] = Form(default="auto"),
+    _=Depends(current_user),
+):
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "Photo is larger than 20 MB.")
+    if not data:
+        raise HTTPException(400, "That file is empty.")
+    return await run_in_threadpool(call, svc(request).capture_photo, round_id, data, force_mode)
+
+
+class RerouteIn(BaseModel):
+    mode: Literal["single", "batch"]
+
+
+@router.post("/rounds/{round_id}/capture/{capture_id}/reroute")
+async def reroute_capture(round_id: int, capture_id: str, body: RerouteIn, request: Request, _=Depends(current_user)):
+    return await run_in_threadpool(call, svc(request).reroute_capture, round_id, capture_id, body.mode)
 
 
 @router.post("/rounds/{round_id}/batch-photo")
@@ -236,8 +285,23 @@ async def upload_batch_photo(round_id: int, request: Request, file: UploadFile =
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
         raise HTTPException(413, "Photo is larger than 20 MB.")
+    if not data:
+        raise HTTPException(400, "That file is empty.")
     # Segmentation and tilapia counting: run off the event loop so other requests are not blocked.
     return await run_in_threadpool(call, svc(request).upload_batch_photo, round_id, data)
+
+
+class BatchCheckPatch(BaseModel):
+    hand_count: Optional[StrictInt] = Field(default=None, ge=0, le=10000)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.patch("/rounds/{round_id}/batches/{batch_id}")
+def update_batch_check(round_id: int, batch_id: str, body: BatchCheckPatch, request: Request,
+                       _=Depends(current_user)):
+    fields = body.model_dump(exclude_unset=True)
+    kwargs = {"note": fields["note"]} if "note" in fields else {}
+    return call(svc(request).update_batch_check, round_id, batch_id, body.hand_count, **kwargs)
 
 
 @router.delete("/rounds/{round_id}/batches/{batch_id}")
@@ -325,7 +389,8 @@ async def restore(request: Request, response: Response, file: UploadFile = File(
     from .seed import seed_base  # same account rules as startup: ensure operator, retire legacy demo users
 
     seed_base(svc(request), demo=request.app.state.settings.demo)
-    response.delete_cookie(auth.COOKIE)  # every session ends with a restore: log in again
+    response.delete_cookie(auth.COOKIE, httponly=True, samesite="lax",
+                           secure=bool(request.app.state.settings.secure_cookie))
     return {"ok": True}
 
 

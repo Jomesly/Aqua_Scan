@@ -1,10 +1,12 @@
 # Tilapiers
 
-**TILAPIERS: A Smart Hybrid YOLO26 and Regression-Based Framework for Health Monitoring, Weight Estimation, and Harvest Readiness Assessment for Nile Tilapia Outdoor Ponds**
+**TILAPIERS: A Hybrid YOLOv11 Web-Based Framework for Health Monitoring and Batch Identification of Nile Tilapia**
 
-Thesis prototype, CS 307, Technological Institute of the Philippines, Quezon City.
+CS 401 – Thesis 2 · Section CS42S1 · College of Computer Studies, Technological Institute of the Philippines, Quezon City (in cooperation with BFAR).
+Adviser: Ms. Monaliza C. Gregorio · Instructor: Ms. Janice A. Capule.
+Researchers: John Lawrence S. Castillo, Nick Jamesly M. Figuracion, Ferdinand T. Masi Jr., Julian J. Urbano.
 
-Tilapiers is a web app for pond sampling rounds. The operator photographs each sampled fish (both sides) with a phone, then weighs it on the facility scale and measures it with a ruler. The system:
+Tilapiers is a web app for pond sampling rounds. Start a round and photograph either **one fish** (both sides) or a **group of fish** with a phone, then weigh and measure sampled fish on the facility scale and ruler. The system:
 
 1. checks image quality and notes any problem (the photo is still screened);
 2. screens it with the team's YOLO model and flags visible skin defects: **Skin erosion** (eroded skin, missing scales, pale patches), **Red sores** (bleeding sores, ulcers, reddened fins) or **Healthy** (no visible defect). It does not name a disease;
@@ -20,9 +22,10 @@ It screens; it does **not** diagnose, recommend treatment, or make the harvest d
 | Login, single operator account, profile, password | Working |
 | Ponds and stocking, cutoffs with a dated history, backup and restore | Working |
 | Sampling round: create, upload both sides per fish, immediate output, retake, complete | Working |
-| Batch photo mode: one photo of many fish; each tilapia is identified, counted, outlined and numbered (lesion screening stays in Single fish mode) | Working with `backend/models/yolo11s_batch_seg.pt` (YOLO11s-seg v2, one class; confidence 0.45, NMS IoU 0.55), loaded on the first batch photo. Choose **Batch photo** when starting a round. |
-| Image-quality check (sharpness, exposure, glare) | Working. Thresholds are starting values to tune on pilot photos. |
-| Disease screening | **Working with the team's YOLOv8s** (`backend/models/yolov8s_best.pt`). YOLO26s can be swapped in through `.env`. |
+| Smart Auto-Detect Capture (`POST /api/rounds/{id}/capture` + `/reroute`) | Working. New rounds default to `auto`: 1 fish routes to single-fish health screening + Side B prompt; 2+ fish routes to Tilapia-only v2 batch counting; 0 fish returns quality tips + "Treat as one fish anyway". |
+| Batch photo counting (`yolo11s_batch_seg.pt` v2 sharp-background) | Working with `backend/models/yolo11s_batch_seg.pt` (20,489,764 B, SHA-256 `b6cd9b10…47d83`, confidence 0.45, NMS IoU 0.55; 2,786 group photos; held-out test 466 frames / 5,594 fish: mAP50 0.9875, mAP50-95 0.9198, P 97.41%, R 98.95%, F1 98.1%). Tilapia-only counting with aqua outlines, centered tags, and inline Hand Count comparison. |
+| Image-quality check (sharpness, exposure, glare) | Working. Quality issues are recorded on each photo and tracked as distinct-photo retake rate. |
+| Disease screening (`yolov8s_best.pt`) | **Working with the team's YOLOv8s** (`backend/models/yolov8s_best.pt`, 22,527,530 B, SHA-256 `b8027901…2c42`; 1,523 single-fish photos). |
 | Length, weight, K | From the manual ruler and scale values. The sampling board (ArUco markers, flat-view photo measurement) was removed; rounds recorded with it keep their stored values. |
 | Weight regression: linear vs degree-2, backward elimination, grouped CV | Working. A **provisional** W = a·Lᵇ curve is used until 10 or more fish with scale weights exist and you press *Fit* in Settings. |
 | Health and Harvest readiness rules | Working. **Cutoffs are provisional** until marked confirmed with BFAR in Settings. |

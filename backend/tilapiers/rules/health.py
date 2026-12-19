@@ -83,7 +83,7 @@ def pond_status(statuses, t=Thresholds()):
             "screened_share": share_screened}
 
 
-def count_only_assessment(a):
+def count_only_assessment(a, capture_mode="batch"):
     """A batch (count-only) round's assessment: tilapia count, no health verdict, nothing screened.
 
     Idempotent, and applied on read too, so v1.1.0 batch rounds (which screened each fish) never raise a
@@ -99,5 +99,5 @@ def count_only_assessment(a):
     if r.get("notes"):  # a batch round has no health verdict, so no note may repeat one (v1.1.0 snapshots included)
         r["notes"] = [BATCH_READINESS_NOTE if "pond health is" in n else n for n in r["notes"]]
         a["readiness"] = r
-    a["capture_mode"] = "batch"
+    a["capture_mode"] = capture_mode
     return a

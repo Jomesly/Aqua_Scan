@@ -20,6 +20,9 @@ class Thresholds:
     pond_refer_share: float = 0.30  # share of fish Watch/Refer -> pond Refer (or any Refer fish)
     min_screened_share: float = 0.70  # below this share of sampled fish screened -> pond health Insufficient data
 
+    # --- Group photo fish counting ---------------------------------------------
+    batch_seg_conf: float = 0.45  # minimum confidence for YOLO11s-seg fish outlines (0.10-0.95)
+
     # --- Harvest readiness -----------------------------------------------------
     target_weight_g: float = 300.0
     approaching_share: float = 0.50
@@ -49,14 +52,16 @@ class Thresholds:
         return cls(**clean)
 
 
-FRACTIONS = ("det_conf", "referral_conf", "pond_watch_share", "pond_refer_share", "min_screened_share",
-             "approaching_share", "ready_share", "max_cv")
+FRACTIONS = ("det_conf", "referral_conf", "batch_seg_conf", "pond_watch_share", "pond_refer_share",
+             "min_screened_share", "approaching_share", "ready_share", "max_cv")
 POSITIVE = ("k_min", "k_max", "target_weight_g", "min_sgr", "culture_days_min", "culture_days_max", "lw_a", "lw_b")
 MIN_INT = {"growth_poly_min_rounds": 3, "weight_fit_min_fish": 3}
+BOUNDS = {"batch_seg_conf": (0.10, 0.95)}
 
 GROUPS = {
     "health": ["det_conf", "referral_conf", "k_min", "k_max", "pond_watch_share", "pond_refer_share",
                "min_screened_share"],
+    "counting": ["batch_seg_conf"],
     "harvest": ["target_weight_g", "approaching_share", "ready_share", "max_cv", "min_sgr",
                 "culture_days_min", "culture_days_max", "growth_poly_min_rounds"],
     "weight": ["lw_a", "lw_b", "weight_fit_min_fish"],
@@ -65,6 +70,7 @@ GROUPS = {
 LABELS = {
     "det_conf": "Detection confidence (minimum)",
     "referral_conf": "Referral confidence (skin erosion / red sores)",
+    "batch_seg_conf": "Group photo counting confidence",
     "k_min": "Condition factor K, lower limit",
     "k_max": "Condition factor K, upper limit",
     "pond_watch_share": "Pond Watch: share of fish Watch/Refer",

@@ -36,10 +36,11 @@ function useAction() {
 // ---------------------------------------------------------------- cutoffs
 const GROUP_TITLES = {
   health: 'Disease screening and Health status',
+  counting: 'Group photo fish counting',
   harvest: 'Harvest readiness',
   weight: 'Weight estimation',
 };
-const PERCENT_KEYS = ['det_conf', 'referral_conf', 'pond_watch_share', 'pond_refer_share', 'min_screened_share', 'approaching_share', 'ready_share', 'max_cv'];
+const PERCENT_KEYS = ['det_conf', 'referral_conf', 'batch_seg_conf', 'pond_watch_share', 'pond_refer_share', 'min_screened_share', 'approaching_share', 'ready_share', 'max_cv'];
 
 function Cutoffs() {
   const { data, error, loading, reload } = useResource('/api/thresholds');

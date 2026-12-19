@@ -5,10 +5,16 @@ Sharpness (variance of the Laplacian), exposure (mean brightness) and glare
 starting values to be set on the pilot photos at the study site.
 """
 
+import io
+import warnings
+
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 
 MAX_SIDE = 1024
+MAX_IMAGE_PIXELS = 50_000_000
+MAX_RAW_LONG_SIDE = 4096
 SHARPNESS_MIN = 60.0
 BRIGHTNESS_MIN = 50.0
 BRIGHTNESS_MAX = 215.0
@@ -16,13 +22,30 @@ GLARE_MAX_SHARE = 0.08
 
 
 def load(path_or_bytes):
-    """Read a photo as BGR, honoring EXIF orientation (phones store it rotated)."""
-    from PIL import Image, ImageOps
-    import io
+    """Read a photo as BGR, honoring EXIF orientation and guarding against decompression bombs."""
+    if isinstance(path_or_bytes, (bytes, bytearray)):
+        if not path_or_bytes:
+            raise ValueError("Empty image")
+        src = io.BytesIO(path_or_bytes)
+    else:
+        src = path_or_bytes
 
-    src = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray)) else path_or_bytes
-    img = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
-    return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(src) as opened:
+            w, h = opened.size
+            if w <= 0 or h <= 0 or w * h > MAX_IMAGE_PIXELS:
+                raise ValueError("Image dimensions exceed safety limit")
+            rgb = ImageOps.exif_transpose(opened).convert("RGB")
+
+    bgr = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
+    bh, bw = bgr.shape[:2]
+    long_side = max(bh, bw)
+    if long_side > MAX_RAW_LONG_SIDE:
+        scale = MAX_RAW_LONG_SIDE / long_side
+        bgr = cv2.resize(bgr, (max(1, round(bw * scale)), max(1, round(bh * scale))), interpolation=cv2.INTER_AREA)
+    return bgr
 
 
 def assess(img_bgr):

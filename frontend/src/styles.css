@@ -1850,7 +1850,110 @@ td.wrap-cell { white-space: normal; min-width: 220px; }
 .batch-fish li { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; padding: 0 var(--space-2);
   border-radius: 8px; background: var(--surface-2); min-width: 0; flex-wrap: wrap; }
 .batch-num { font-family: var(--font-mono); font-weight: 650; min-width: 2.5ch; }
-
 .tone-aqua { color: var(--primary); background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 22%, transparent); }
 .bar-fill.tone-aqua { background: var(--primary); }
 .batch-summary { display: grid; gap: var(--space-2); }
+.batch-seg-conf { font-family: var(--font-mono); }
+
+/* ------------------------------------------------------------------ PasswordInput (Login + Profile) */
+.pw-field { position: relative; display: flex; align-items: center; }
+.pw-field .input { width: 100%; padding-right: 48px; }
+.pw-toggle {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.pw-toggle:hover { color: var(--text); background: var(--surface-2); }
+.pw-toggle:focus-visible { outline: 2px solid var(--focus, var(--primary)); outline-offset: -2px; }
+
+/* ------------------------------------------------------------------ Smart Capture & Hand Count */
+.smart-capture-card { display: grid; gap: var(--space-3); }
+.smart-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+.smart-auto-hint { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.smart-auto-hint svg { color: var(--primary); flex: none; }
+.smart-actions { align-items: stretch; }
+.smart-take, .smart-gallery { min-height: 48px; position: relative; cursor: pointer; justify-content: center; flex: 1 1 180px; }
+.smart-take.is-busy, .smart-gallery.is-busy { opacity: 0.7; pointer-events: none; }
+.smart-take:focus-within, .smart-gallery:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.smart-pending {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.smart-pending-thumb { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; flex: none; }
+.smart-pending-meta { display: grid; gap: 2px; min-width: 0; }
+.smart-pending-meta .small { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.smart-sideb-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-soft);
+}
+.smart-sideb-banner p { margin: 2px 0 0; }
+.smart-override {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.hand-count {
+  display: grid;
+  gap: 6px;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.hand-count-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.hand-count-label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 0.875rem; font-weight: 550; }
+.hand-count-input { width: 112px; min-height: 44px; }
+.hand-count-diff { margin: 0; font-family: var(--font-mono); }
+.hand-count-saved { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+
+/* ------------------------------------------------------------------ Dashboard current round & Models card */
+.current-round {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
+}
+.current-round h2 { margin-top: 2px; }
+.model-item {
+  display: grid;
+  gap: 4px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.model-item p { margin: 0; }
+.model-item code { font-family: var(--font-mono); font-size: 0.85em; }
