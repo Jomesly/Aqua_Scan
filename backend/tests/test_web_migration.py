@@ -274,3 +274,62 @@ def test_non_demo_upgrade_keeps_admin_refreshes_base_faq_and_keeps_edited_about(
         assert svc.authenticate("operator", "operator123") is None
         assert svc.get_content("faqs")["body_md"] == FAQS
         assert svc.get_content("about")["body_md"] == "Notes edited by the pond operator."
+
+
+def _rewrite_backup_db(backup, tmp_path, mutate):
+    """Return a backup zip whose tilapiers.db was changed by `mutate(connection)`."""
+    source = tmp_path / "source-backup"
+    with zipfile.ZipFile(io.BytesIO(backup)) as z:
+        z.extractall(source)
+    with closing(sqlite3.connect(source / "tilapiers.db")) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        mutate(conn)
+        conn.commit()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                z.write(path, path.relative_to(source).as_posix())
+    return out.getvalue()
+
+
+def test_restoring_a_backup_without_batch_checks_creates_the_table(settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("TILAPIERS_OPERATOR_PASSWORD", "operator-test-password")
+    settings.data_dir.mkdir()
+    with closing(Database(settings.db_path)) as db:
+        svc = Services(db, settings, FakeScreener())
+        seed_base(svc, demo=False)
+        pond_id = svc.create_pond({"name": "Before restore"})["id"]
+        old = _rewrite_backup_db(svc.backup_zip(), tmp_path, lambda conn: conn.execute("DROP TABLE batch_checks"))
+        with zipfile.ZipFile(io.BytesIO(old)) as z:
+            (tmp_path / "probe.db").write_bytes(z.read("tilapiers.db"))
+        with closing(sqlite3.connect(tmp_path / "probe.db")) as probe:
+            names = {r[0] for r in probe.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert "batch_checks" not in names  # the fixture really is a pre-batch_checks backup
+        svc.restore_zip(old)
+        assert db.all("SELECT * FROM batch_checks") == []
+        round_id = svc.create_round(pond_id, {"capture_mode": "auto"}, "operator")["id"]
+        db.run("INSERT INTO batch_checks (round_id, batch_id, system_count, hand_count, updated_at) "
+               "VALUES (?, ?, ?, ?, ?)", (round_id, "1", 2, 3, 0))
+        assert db.one("SELECT hand_count FROM batch_checks")["hand_count"] == 3
+
+
+def test_restore_rejects_a_backup_with_broken_foreign_keys_and_keeps_live_data(settings, tmp_path, monkeypatch):
+    from tilapiers.services import Invalid
+
+    monkeypatch.setenv("TILAPIERS_OPERATOR_PASSWORD", "operator-test-password")
+    settings.data_dir.mkdir()
+    with closing(Database(settings.db_path)) as db:
+        svc = Services(db, settings, FakeScreener())
+        seed_base(svc, demo=False)
+        svc.create_pond({"name": "Live pond"})
+
+        def orphan(conn):
+            conn.execute("INSERT INTO fish (round_id, code, source, status, created_at) "
+                         "VALUES (9999, 'F01', 'real', 'Unscreened', '2026-01-01')")
+
+        broken = _rewrite_backup_db(svc.backup_zip(), tmp_path, orphan)
+        with pytest.raises(Invalid, match="broken references"):
+            svc.restore_zip(broken)
+        assert [p["name"] for p in svc.list_ponds()] == ["Live pond"]
+        assert db.all("SELECT * FROM fish") == []

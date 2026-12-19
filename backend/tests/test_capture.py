@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -236,3 +237,125 @@ def test_inflight_screening_cannot_write_to_a_changed_round(
     media = {p: p.read_bytes() for p in svc.settings.uploads_dir.rglob("*.jpg")}
     assert media == (media_after_action if action == "capture changed" else {})
     assert not list((svc.settings.data_dir / ".pending").glob("*.jpg"))
+
+
+def _auto_round_with_group(client, capture_url, files):
+    result = client.post(f"{capture_url}/capture", files=files)
+    assert result.status_code == 200
+    assert result.json()["detected_mode"] == "batch"
+    return result.json()
+
+
+def _batch_round_with_group(client, files):
+    pond_id = client.post("/api/ponds", json={"name": "Legacy batch pond"}).json()["id"]
+    created = client.post("/api/rounds", json={"pond_id": pond_id, "capture_mode": "batch"})
+    assert created.status_code == 201
+    url = f"/api/rounds/{created.json()['id']}"
+    uploaded = client.post(f"{url}/batch-photo", files=files)
+    assert uploaded.status_code == 200
+    return url, uploaded.json()
+
+
+@pytest.mark.parametrize("mode", ["auto", "batch"])
+def test_batch_origin_fish_cannot_be_deleted_or_given_a_side_b_photo(
+    capture_client, capture_url, photo_upload, mode,
+):
+    if mode == "auto":
+        url, payload = capture_url, _auto_round_with_group(capture_client, capture_url, photo_upload)
+    else:
+        url, payload = _batch_round_with_group(capture_client, photo_upload)
+    fish = payload["round"]["fish"]
+    assert len(fish) == 2
+    before = capture_client.get(url).json()
+    for item in fish:
+        removed = capture_client.delete(f"/api/fish/{item['id']}")
+        assert removed.status_code == 400
+        assert "Delete the batch instead" in removed.json()["detail"]
+        side_b = capture_client.post(f"/api/fish/{item['id']}/photos/B", files=photo_upload)
+        assert side_b.status_code == 400
+    after = capture_client.get(url).json()
+    assert after["fish"] == before["fish"] and after["batches"] == before["batches"]
+
+
+def test_auto_round_still_adds_and_deletes_hand_added_fish_beside_a_group(capture_client, capture_url, photo_upload):
+    _auto_round_with_group(capture_client, capture_url, photo_upload)
+    added = capture_client.post(f"{capture_url}/fish", json={})
+    assert added.status_code == 201
+    assert capture_client.delete(f"/api/fish/{added.json()['id']}").status_code == 204
+
+
+def test_mixed_auto_round_health_counts_single_fish_captures_only(capture_client, capture_url, photo_upload):
+    svc = capture_client.app.state.services
+    group = svc.segmenter.fish
+    svc.segmenter.fish = group[:1]
+    single = capture_client.post(f"{capture_url}/capture", files=photo_upload)
+    assert single.json()["detected_mode"] == "single"
+    svc.segmenter.fish = group
+    _auto_round_with_group(capture_client, capture_url, photo_upload)
+
+    assessment = capture_client.get(capture_url).json()["assessment"]
+    summary = assessment["summary"]
+    assert (summary["n_fish"], summary["tilapia_count"], summary["n_screened"]) == (3, 3, 1)
+    assert summary["status_counts"]["Counted"] == 2
+    assert summary["classes"]["Skin erosion"] == 1
+    # The two counted fish are not in the health denominator: 1 of 1 screened fish, not 1 of 3.
+    assert assessment["health"]["n"] == 1 and assessment["health"]["screened_share"] == 1.0
+    assert assessment["health"]["status"] == "Needs action"
+    assert assessment["health"]["status"] != "Count only"
+
+
+def test_batch_only_auto_round_is_count_only_with_its_capture_mode(capture_client, capture_url, photo_upload):
+    _auto_round_with_group(capture_client, capture_url, photo_upload)
+    assessment = capture_client.get(capture_url).json()["assessment"]
+    assert assessment["health"]["status"] == "Count only"
+    assert assessment["capture_mode"] == "auto"
+    assert assessment["summary"]["tilapia_count"] == 2
+    assert assessment["summary"]["status_counts"] == {"Counted": 2}
+    completed = capture_client.post(f"{capture_url}/complete").json()
+    assert completed["assessment"]["health"]["status"] == "Count only"
+    assert completed["assessment"]["capture_mode"] == "auto"
+
+
+@pytest.mark.parametrize("mode", ["auto", "batch"])
+def test_legacy_v110_overlay_is_hidden_in_auto_and_batch_rounds(capture_client, capture_url, photo_upload, mode):
+    if mode == "auto":
+        url, payload = capture_url, _auto_round_with_group(capture_client, capture_url, photo_upload)
+    else:
+        url, payload = _batch_round_with_group(capture_client, photo_upload)
+    photo = payload["round"]["fish"][0]["photos"][0]
+    assert capture_client.get(f"/api/photos/{photo['id']}/annotated").status_code == 200
+    svc = capture_client.app.state.services
+    result = json.loads(svc.db.one("SELECT result_json FROM photos WHERE id = ?", (photo["id"],))["result_json"])
+    result["batch"]["status"] = "Healthy"  # a v1.1.0 screening overlay, not the Counted drawing
+    svc.db.update("photos", photo["id"], {"result_json": json.dumps(result)})
+    assert capture_client.get(f"/api/photos/{photo['id']}/annotated").status_code == 404
+    assert capture_client.get(f"/api/photos/{photo['id']}/raw").status_code == 200
+    assert capture_client.get(url).json()["fish"][0]["photos"][0]["annotated_url"] is None
+
+
+def test_capture_upload_size_and_emptiness_have_distinct_statuses(capture_client, capture_url):
+    too_large = capture_client.post(f"{capture_url}/capture", files={
+        "file": ("big.jpg", b"x" * (20 * 1024 * 1024 + 1), "image/jpeg")})
+    assert too_large.status_code == 413
+    assert too_large.json()["detail"] == "Photo is larger than 20 MB."
+    empty = capture_client.post(f"{capture_url}/capture", files={"file": ("empty.jpg", b"", "image/jpeg")})
+    assert empty.status_code == 400
+    assert empty.json()["detail"] == "That file is empty."
+    assert capture_client.get(capture_url).json()["fish"] == []
+
+
+def test_capture_response_reports_the_route_reason_and_tilapia_only_group(capture_client, capture_url, photo_upload):
+    payload = _auto_round_with_group(capture_client, capture_url, photo_upload)
+    assert "route_reason" in payload and payload["route_reason"] is None
+    batch = payload["batch"]
+    assert {"healthy_count", "flagged_count", "rescued"}.isdisjoint(batch)
+    assert {(f["cls"], f["status"]) for f in batch["fish"]} == {("Tilapia", "Counted")}
+    assert all("rescued" not in f for f in batch["fish"])
+
+
+def test_lesion_outside_the_counted_fish_routes_to_single_with_the_reason(capture_client, capture_url, photo_upload):
+    svc = capture_client.app.state.services
+    svc.screener.box = [0, 190, 40, 235]  # an erosion hit that no counted fish covers
+    result = capture_client.post(f"{capture_url}/capture", files=photo_upload).json()
+    assert result["detected_mode"] == "single"
+    assert result["route_reason"] == "Lesion seen outside counted fish: screened as one fish. Switch to group photo if wrong."

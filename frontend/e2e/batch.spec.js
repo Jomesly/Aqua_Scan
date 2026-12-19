@@ -23,15 +23,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     test('uploads a real photo, counts tilapia, and completes a count-only round', async ({ app }) => {
       test.setTimeout(90_000);
       const pond = await apiJSON(app.request, 'post', '/ponds', { data: { name: `Batch count ${viewport.width}` } });
-      const start = app.getByRole('button', { name: 'Start round' });
-      await openRoute(app, `/sample?pond=${pond.id}`, start);
-      const modes = app.getByRole('radiogroup', { name: 'Capture mode' });
-      await expect(modes.getByRole('radio', { name: 'Single fish' })).toBeChecked();
-      await modes.getByText('Batch photo', { exact: true }).click();
-      await expect(modes.getByRole('radio', { name: 'Batch photo' })).toBeChecked();
-      await expect(app.getByText(/Tilapia identification and counting from one photo/i)).toBeVisible();
-      await start.click();
-      await expect(app).toHaveURL(/\/rounds\/\d+$/);
+      // New rounds default to auto-detect, so a pure legacy batch round is created through the API.
+      const round0 = await apiJSON(app.request, 'post', '/rounds', {
+        data: { pond_id: pond.id, capture_mode: 'batch' },
+      });
+      await openRoute(app, `/rounds/${round0.id}`, app.getByRole('region', { name: 'Batch capture' }));
 
       const capture = app.getByRole('region', { name: 'Batch capture' });
       const input = capture.locator('input[type="file"]#batch-photo-input');
@@ -62,6 +58,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
       await expect(capture.getByRole('listitem')).toHaveCount(batch.fish_count);
       await expectNumberedTilapia(capture, batch.fish[0].seg_conf);
+      await expect(capture.getByRole('button', { name: /Delete fish/i })).toHaveCount(0);
       await expectCountingView(app);
       await expectAccessible(app);
 
@@ -70,7 +67,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       const completed = app.getByRole('region', { name: 'Batch photos' });
       await expect(completed.getByText(answer, { exact: true }).first()).toBeVisible();
       await expectNumberedTilapia(completed, batch.fish[0].seg_conf);
-      await expect(completed.getByRole('button', { name: /Delete batch/ })).toHaveCount(0);
+      await expect(completed.getByRole('button', { name: /Delete group photo/ })).toHaveCount(0);
       await expectCountingView(app);
       await expectAccessible(app);
 
@@ -81,6 +78,20 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     });
   });
 }
+
+test('new rounds default to auto-detect with no upfront capture mode picker', async ({ app }) => {
+  await app.setViewportSize({ width: 1280, height: 800 });
+  const pond = await apiJSON(app.request, 'post', '/ponds', { data: { name: 'Auto default pond' } });
+  const start = app.getByRole('button', { name: 'Start round' });
+  await openRoute(app, `/sample?pond=${pond.id}`, start);
+  await expect(app.getByRole('radiogroup', { name: 'Capture mode' })).toHaveCount(0);
+  await start.click();
+  await expect(app).toHaveURL(/\/rounds\/\d+$/);
+  const [, id] = new URL(app.url()).pathname.match(/^\/rounds\/(\d+)$/);
+  const round = await apiJSON(app.request, 'get', `/rounds/${id}`);
+  expect(round.capture_mode).toBe('auto');
+  await expect(app.getByText('Auto-detect (single fish or group photo)', { exact: true })).toBeVisible();
+});
 
 test('completed legacy batches show the raw photo and segmenter confidence', async ({ app }) => {
   await app.setViewportSize({ width: 1280, height: 800 });

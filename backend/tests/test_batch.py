@@ -23,7 +23,8 @@ from tilapiers.db import Database
 from tilapiers.main import create_app
 from tilapiers.rules import harvest
 from tilapiers.rules.health import BATCH_NOTE, BATCH_READINESS_NOTE
-from tilapiers.services import BATCH_SEG_CONF, Invalid, NotFound, Services
+from tilapiers.rules.thresholds import Thresholds
+from tilapiers.services import Invalid, NotFound, Services
 from tilapiers.vision.pipeline import _mask_centroid, place_tags, process_batch_photo
 from tilapiers.vision.segmentation import NMS_IOU, SEG_CONF
 
@@ -40,7 +41,7 @@ class FakeSegmenter:
         return self.fish, self.found
 
 
-def detected_fish(x, y, width=24, height=24, score=0.95):
+def detected_fish(x, y, width=48, height=48, score=0.95):
     return {
         "box": [x, y, x + width, y + height],
         "seg_conf": score,
@@ -85,7 +86,7 @@ def test_batch_thresholds_match_the_frontend():
                                 js.read_text(encoding="utf-8")))
     params = signature(process_batch_photo).parameters
     assert "screener" not in params
-    assert SEG_CONF == BATCH_SEG_CONF == params["seg_conf"].default == float(constants["DEFAULT_SEG_CONF"]) == 0.45
+    assert SEG_CONF == Thresholds().batch_seg_conf == params["seg_conf"].default == float(constants["DEFAULT_SEG_CONF"]) == 0.45
     assert NMS_IOU == float(constants["DEFAULT_NMS_IOU"]) == 0.55
 
 
@@ -121,7 +122,7 @@ def test_batch_counts_tilapia_in_six_band_reading_order(batch_service, batch_rou
         (1, "Tilapia", "Counted", 0.91, 0.91), (2, "Tilapia", "Counted", 0.82, 0.82),
         (3, "Tilapia", "Counted", 0.68, 0.68),
     ]
-    assert [f["box"] for f in batch["fish"]] == [[30, 13, 54, 37], [110, 0, 134, 24], [0, 45, 24, 69]]
+    assert [f["box"] for f in batch["fish"]] == [[30, 13, 78, 61], [110, 0, 158, 48], [0, 45, 48, 93]]
     assert [f["code"] for f in round_view["fish"]] == ["B1-01", "B1-02", "B1-03"]
     assert round_view["batches"][0]["id"] == batch["id"]
     assert round_view["assessment"]["health"]["status"] == "Count only"
@@ -138,19 +139,19 @@ def test_batch_counts_tilapia_in_six_band_reading_order(batch_service, batch_rou
 
 
 def test_batch_discloses_pre_cap_count(batch_service, photo, tmp_path):
-    fish = [detected_fish(x, y) for y in range(0, 200, 40) for x in range(0, 300, 30)]
+    fish = [detected_fish(x, y, 24, 24) for y in range(0, 200, 40) for x in range(0, 300, 30)]
     segmenter = FakeSegmenter(fish, found=61)
     result = process_batch_photo(photo, batch_service.thresholds(), segmenter, tmp_path / "cap.jpg")
     assert result["fish_count"] == len(result["fish"]) == 50
     assert "Showing the 50 clearest fish of 61 found." in result["reasons"]
 
 
-def test_edge_fish_with_a_tiny_box_is_counted_without_screening(batch_service, photo, tmp_path):
-    tiny = detected_fish(0, 0, width=15, height=24, score=0.47)
+def test_edge_fish_with_a_narrow_box_is_counted_without_screening(batch_service, photo, tmp_path):
+    tiny = detected_fish(0, 0, width=30, height=90, score=0.47)
     result = process_batch_photo(photo, batch_service.thresholds(), FakeSegmenter([tiny]),
                                  tmp_path / "tiny.jpg")
     assert result["fish_count"] == 1
-    assert result["fish"] == [{"index": 1, "box": [0, 0, 15, 24], "seg_conf": 0.47,
+    assert result["fish"] == [{"index": 1, "box": [0, 0, 30, 90], "seg_conf": 0.47,
                                "cls": "Tilapia", "conf": 0.47, "status": "Counted"}]
 
 
@@ -162,7 +163,7 @@ def test_unavailable_segmenter_explains_why_nothing_was_counted(batch_service, p
 
 
 def test_mask_centroid_uses_mask_offset_and_falls_back_for_an_empty_mask():
-    fish = detected_fish(30, 40)
+    fish = detected_fish(30, 40, 24, 24)
     fish["mask"][:] = 0
     assert _mask_centroid(fish) == (42, 52)
     fish["mask"][3:6, 7:10] = 255
@@ -528,7 +529,7 @@ def test_invalid_capture_mode_is_http_422(batch_client, mode):
 def test_batch_upload_contract_and_deletion_over_http(batch_client, jpeg):
     client, pond_id = batch_client
     files = {"file": ("pond.jpg", jpeg, "image/jpeg")}
-    single = client.post("/api/rounds", json={"pond_id": pond_id})
+    single = client.post("/api/rounds", json={"pond_id": pond_id, "capture_mode": "single"})
     assert single.status_code == 201
     rejected = client.post(f"/api/rounds/{single.json()['id']}/batch-photo", files=files)
     assert rejected.status_code == 400

@@ -72,8 +72,16 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await expect(annotation).toHaveAttribute('src', batch.annotated_url);
       await annotation.scrollIntoViewIfNeeded();
       await expect.poll(() => annotation.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
-      const matches = app.locator('.batch-fish .batch-seg-conf');
-      await expect(matches).toHaveText(batch.fish.map((f) => `${Math.round(f.seg_conf * 100)}% match`));
+      expect(batch).not.toHaveProperty('healthy_count');
+      expect(batch.fish.every((f) => f.cls === 'Tilapia' && f.status === 'Counted')).toBe(true);
+      await expect(app.getByText(`${batch.fish_count} tilapia counted`, { exact: true }).first()).toBeVisible();
+      const listed = app.locator('.batch-fish li');
+      await expect(listed).toHaveCount(batch.fish.length);
+      for (const [i, f] of batch.fish.entries()) {
+        await expect(listed.nth(i).locator('.batch-num')).toHaveText(`#${f.index}`);
+        await expect(listed.nth(i)).toContainText(`${Math.round(f.seg_conf * 100)}%`);
+      }
+      await expect(app.getByRole('button', { name: /Delete fish/i })).toHaveCount(0);
       const hand = app.getByRole('spinbutton', { name: 'Hand count' });
       await hand.fill(String(batch.system_count));
       await hand.press('Enter');

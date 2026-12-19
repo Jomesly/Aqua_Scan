@@ -1,5 +1,3 @@
-from itertools import combinations
-
 import numpy as np
 import pytest
 
@@ -44,24 +42,6 @@ def test_fish5_body_and_tail_share_one_whole_fish_box():
     assert merged["seg_conf"] == 0.770
 
 
-@pytest.mark.parametrize("n_kept", [0, 1, 2])
-def test_rescue_requires_an_existing_group_and_matching_disjoint_fragment(n_kept):
-    kept = [fish((5, 10, 40, 55)), fish((50, 10, 85, 55))][:n_kept]
-    fragment = fish((20, 70, 30, 90), 0.70, suppress_reason="fragment")
-    speck = fish((65, 75, 69, 78), suppress_reason="speck")
-    box = [15, 65, 34, 94]
-    dets = [{"box": box, "conf": 0.95}, {"box": [61, 70, 76, 93], "conf": 0.94}]
-    result, rescued = counting.rescue_from_screener(kept, [fragment, speck], dets, 100, 100)
-    expected = [f["box"] for f in kept] + ([box] if n_kept == 2 else [])
-    assert [f["box"] for f in result] == expected
-    if n_kept == 2:
-        [item] = rescued
-        assert item["rescued"] and item["seg_conf"] == 0.70
-        assert np.count_nonzero(item["mask"]) == 19 * 29
-    else:
-        assert rescued == []
-
-
 # Rounded boxes and scores observed from the deployed models at the default cutoffs.
 @pytest.mark.parametrize(("width", "height", "segments", "screener", "mode"), [
     pytest.param(452, 309, [((0, 255, 157, 309), .932), ((110, 186, 211, 275), .873),
@@ -100,12 +80,109 @@ def test_fish1_corner_clutter_is_kept_but_does_not_vote_for_batch():
     assert counting.route(kept, [], 452, 309) == "single"
 
 
-def test_crowded_tags_are_on_canvas_and_disjoint():
-    boxes = [(1 + i, 1 + i, 50 + i, 40 + i) for i in range(6)]
-    sizes = [(30 + i, 18) for i in range(6)]
-    tags = counting.place_tags(boxes, sizes, 160, 180)
-    assert len(tags) == len(boxes)
-    rects = [(x, y, x + w, y + h) for (x, y), (w, h) in zip(tags, sizes)]
-    assert all(0 <= x < right <= 160 and 0 <= y < bottom <= 180 for x, y, right, bottom in rects)
-    for (x, y, right, bottom), (xx, yy, rr, bb) in combinations(rects, 2):
-        assert right <= xx or rr <= x or bottom <= yy or bb <= y
+def test_rescue_and_duplicate_tag_placer_are_gone_from_counting():
+    # Centroid pipeline.place_tags is the single tag placer; the screener never adds fish to a count.
+    assert not hasattr(counting, "rescue_from_screener")
+    assert not hasattr(counting, "place_tags")
+
+
+def test_crowded_tray_keeps_every_real_fish_and_still_drops_specks():
+    side = 1000
+    real = [fish((10 + 40 * i, 10, 10 + 40 * i + 150, 160), 0.82) for i in range(22)]  # 2.25% of the frame each
+    small_real = [fish((10 + 130 * i, 400, 10 + 130 * i + 122, 522), 0.80) for i in range(3)]  # 1.49% each
+    specks = [fish((900, 600 + 80 * i, 960, 660 + 80 * i), 0.70) for i in range(2)]  # 0.36% each
+    fragment = fish((700, 800, 777, 877), 0.70)  # 0.59%: under 35% of the median fish, under 0.9 confidence
+    tray = real + small_real + specks + [fragment]
+    assert len(tray) >= counting.CROWDED_MIN_COUNT
+    kept, dropped = counting.suppress_fragments(tray, side, side)
+    assert len(kept) == 25
+    assert {tuple(f["box"]) for f in kept} == {tuple(f["box"]) for f in real + small_real}
+    assert sorted(f["suppress_reason"] for f in dropped) == ["fragment", "speck", "speck"]
+
+
+def test_small_group_still_uses_the_fixed_frame_floor():
+    big = fish((0, 0, 300, 300))
+    small = fish((400, 0, 520, 122), 0.80)  # 1.46% of a 1000 x 1000 frame
+    kept, dropped = counting.suppress_fragments([big, small], 1000, 1000)
+    assert [f["box"] for f in kept] == [big["box"]]
+    assert [f["suppress_reason"] for f in dropped] == ["fragment"]
+
+
+def test_dedupe_runs_inside_a_crowded_tray():
+    tray = [fish((10 + 160 * (i % 6), 10 + 160 * (i // 6), 150 + 160 * (i % 6), 150 + 160 * (i // 6)), 0.9)
+            for i in range(12)]
+    duplicate = fish((12, 12, 148, 148), 0.60)
+    kept = counting.postprocess(tray + [duplicate], [], 1000, 1000)
+    assert len(kept["fish"]) == 12
+    assert [d["suppress_reason"] for d in kept["dropped_dupes"]] == ["duplicate"]
+
+
+LESION = {"cls": "Skin erosion", "conf": 0.80}
+
+
+def test_uncovered_lesions_ignores_healthy_low_confidence_and_covered_hits():
+    routing = [fish((0, 0, 100, 100)), fish((200, 0, 300, 100))]
+    covered = {**LESION, "box": [10, 10, 60, 60]}
+    outside = {**LESION, "box": [120, 150, 180, 210]}
+    healthy = {"cls": "Healthy", "conf": 0.95, "box": [120, 150, 180, 210]}
+    weak = {"cls": "Red sores", "conf": 0.20, "box": [120, 150, 180, 210]}
+    unnamed = {"conf": 0.95, "box": [120, 150, 180, 210]}
+    assert counting.uncovered_lesions(routing, [covered, healthy, weak, unnamed]) == []
+    assert counting.uncovered_lesions(routing, [covered, outside, healthy]) == [outside]
+    # Overlap below 20% of the smaller box counts as uncovered, at or above it as covered.
+    edge = {**LESION, "box": [90, 0, 140, 50]}  # 10 x 50 overlap = 20% of the smaller box
+    sliver = {**LESION, "box": [95, 0, 145, 50]}  # 5 x 50 overlap = 10%
+    assert counting.uncovered_lesions(routing, [edge]) == []
+    assert counting.uncovered_lesions(routing, [sliver]) == [sliver]
+
+
+def test_uncovered_lesion_vetoes_batch_with_the_reason():
+    two = [fish((50, 50, 150, 150)), fish((200, 50, 300, 150))]
+    outside = {**LESION, "box": [120, 250, 180, 310]}
+    assert counting.route_with_reason(two, [], 400, 400) == ("batch", None)
+    assert counting.route_with_reason(two, [outside], 400, 400) == ("single", counting.LESION_VETO_REASON)
+    assert counting.route_with_reason(two, [outside], 400, 400, screener_available=False) == ("batch", None)
+    assert counting.route(two, [outside], 400, 400) == "single"
+
+
+def segment_boxes(segments):
+    return [fish(box, score) for box, score in segments]
+
+
+def test_fish1_side_a_routes_single_and_its_lesion_is_uncovered_by_the_counted_body_fish():
+    segments = [((0, 255, 157, 309), .932), ((110, 186, 211, 275), .873), ((45, 177, 104, 228), .786)]
+    dets = [{"cls": "Skin erosion", "box": [239, 90, 319, 173], "conf": .792}]
+    post = counting.postprocess(segment_boxes(segments), dets, 452, 309)
+    # The small fragment is suppressed and the corner box does not vote, so one fish routes: single without a veto.
+    assert [f["box"] for f in post["fish"]] == [[0, 255, 157, 309], [110, 186, 211, 275]]
+    assert counting.route_with_reason(post["fish"], dets, 452, 309) == ("single", None)
+    assert counting.uncovered_lesions([post["fish"][1]], dets) == dets
+
+
+def test_lesion_beside_two_clear_fish_vetoes_the_fish1_side_a_body_pair():
+    body_pair = [fish((110, 186, 211, 275), .873), fish((250, 186, 350, 275), .86)]
+    dets = [{"cls": "Skin erosion", "box": [239, 90, 319, 173], "conf": .792}]
+    kept = counting.postprocess(body_pair, dets, 452, 309)["fish"]
+    assert counting.route_with_reason(kept, [], 452, 309) == ("batch", None)
+    assert counting.route_with_reason(kept, dets, 452, 309) == ("single", counting.LESION_VETO_REASON)
+
+
+def test_fish1_side_b_stays_single_with_a_covered_lesion():
+    segments = [((0, 26, 13, 52), .726), ((90, 107, 512, 297), .701), ((171, 252, 273, 340), .686)]
+    dets = [{"cls": "Skin erosion", "box": [300, 153, 384, 238], "conf": .725}]
+    post = counting.postprocess(segment_boxes(segments), dets, 512, 374)
+    assert [f["box"] for f in post["fish"]] == [[90, 107, 512, 297]]
+    assert sorted(f["suppress_reason"] for f in post["suppressed"]) == ["fragment", "speck"]
+    assert counting.route_with_reason(post["fish"], dets, 512, 374) == ("single", None)
+
+
+def test_batch6_stays_batch_with_healthy_screener_hits_but_not_with_an_uncovered_lesion():
+    segments = [((1447, 546, 1819, 970), .961), ((689, 42, 1319, 480), .961), ((54, 62, 659, 383), .955),
+                ((1422, 134, 1941, 406), .939), ((19, 524, 659, 1002), .939)]
+    healthy = [{"cls": "Healthy", "box": [1404, 528, 1903, 984], "conf": .924},
+               {"cls": "Healthy", "box": [769, 568, 1205, 985], "conf": .909}]
+    kept = counting.postprocess(segment_boxes(segments), healthy, 2000, 1020)["fish"]
+    assert len(kept) == 5
+    assert counting.route_with_reason(kept, healthy, 2000, 1020) == ("batch", None)
+    gap_lesion = [{"cls": "Skin erosion", "box": [769, 568, 1205, 985], "conf": .909}]
+    assert counting.route_with_reason(kept, gap_lesion, 2000, 1020) == ("single", counting.LESION_VETO_REASON)

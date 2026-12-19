@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { apiJSON, openRoute, test } from './fixtures.js';
+import { apiJSON, demoURL, openRoute, test } from './fixtures.js';
 
 async function checkPasswordToggle(field) {
   const input = field.locator('input');
@@ -49,4 +49,22 @@ test('profile password fields toggle independently and sign out ends the session
   await signOut.click();
   await expect(page).toHaveURL(`${origin}/login`);
   expect((await page.request.get(`${origin}/api/auth/me`)).status()).toBe(401);
+});
+
+for (const [label, next] of [
+  ['a protocol-relative URL', '//evil.example'],
+  ['a backslash host', '/\\evil.example'],
+  ['an absolute URL', 'https://evil.example/'],
+  ['the login page itself', '/login'],
+]) {
+  test(`login ignores ${label} as the next destination`, async ({ app }) => {
+    await app.goto(`/login?next=${encodeURIComponent(next)}`);
+    await expect(app).toHaveURL(`${demoURL}/`);
+    expect(new URL(app.url()).origin).toBe(demoURL);
+  });
+}
+
+test('login keeps a same-site next destination', async ({ app }) => {
+  await app.goto(`/login?next=${encodeURIComponent('/ponds')}`);
+  await expect(app).toHaveURL(`${demoURL}/ponds`);
 });

@@ -82,26 +82,31 @@ def test_evaluation_pairs_only_recorded_hand_counts(capture_client, capture_url,
     assert sorted((row["n"], row["system_count"], row["diff"]) for row in rows) == [(1, 2, 2), (2, 2, 0), (3, 2, -1)]
 
 
-def test_deleting_last_group_fish_removes_media_and_check(capture_client, capture_url, checked_batch):
+def test_group_fish_cannot_be_deleted_individually_but_deleting_the_batch_removes_media_and_check(
+        capture_client, capture_url, checked_batch):
     first, last = checked_batch["round"]["fish"]
     batch = checked_batch["batch"]
     svc = capture_client.app.state.services
     files = list(svc.settings.uploads_dir.rglob("*.jpg"))
     assert len(files) == 2 and all(p.is_file() for p in files)
     assert capture_client.patch(f"{capture_url}/batches/{batch['id']}", json={"hand_count": 2}).status_code == 200
-    assert capture_client.delete(f"/api/fish/{first['id']}").status_code == 204
+    for fish in (first, last):
+        rejected = capture_client.delete(f"/api/fish/{fish['id']}")
+        assert rejected.status_code == 400
+        assert "Delete the batch instead" in rejected.json()["detail"]
     remaining = capture_client.get(capture_url).json()["batches"][0]
-    assert (remaining["fish_count"], remaining["system_count"], remaining["hand_count"]) == (1, 2, 2)
+    assert (remaining["fish_count"], remaining["system_count"], remaining["hand_count"]) == (2, 2, 2)
     assert all(p.is_file() for p in files)
-    assert capture_client.delete(f"/api/fish/{last['id']}").status_code == 204
+
+    assert capture_client.delete(f"{capture_url}/batches/{batch['id']}").status_code == 200
     assert not any(p.exists() for p in files)
     assert svc.db.all("SELECT * FROM batch_checks") == []
     assert capture_client.get(capture_url).json()["batches"] == []
 
 
-def test_default_counting_cutoff_excludes_a_fish_at_sixty_percent(capture_client, capture_url, photo_upload):
+def test_default_counting_cutoff_excludes_a_fish_below_forty_five_percent(capture_client, capture_url, photo_upload):
     segmenter = capture_client.app.state.services.segmenter
-    segmenter.fish.append(detected_fish(265, 35, 60, 60, score=0.60))
+    segmenter.fish.append(detected_fish(265, 35, 60, 60, score=0.44))
 
     response = capture_client.post(f"{capture_url}/capture", files=photo_upload)
     assert response.status_code == 200
@@ -110,15 +115,26 @@ def test_default_counting_cutoff_excludes_a_fish_at_sixty_percent(capture_client
     assert [fish["seg_conf"] for fish in batch["fish"]] == [0.95, 0.82]
 
 
+def test_default_counting_cutoff_counts_a_fish_at_sixty_percent(capture_client, capture_url, photo_upload):
+    segmenter = capture_client.app.state.services.segmenter
+    segmenter.fish.append(detected_fish(265, 35, 60, 60, score=0.60))
+
+    response = capture_client.post(f"{capture_url}/capture", files=photo_upload)
+    assert response.status_code == 200
+    batch = response.json()["batch"]
+    assert batch["system_count"] == 3
+    assert sorted(fish["seg_conf"] for fish in batch["fish"]) == [0.6, 0.82, 0.95]
+
+
 def test_counting_cutoffs_are_validated_and_change_detection(capture_client, capture_url, photo_upload):
     path = "/api/thresholds"
     initial = capture_client.get(path).json()
-    assert initial["values"]["batch_seg_conf"] == 0.65
+    assert initial["values"]["batch_seg_conf"] == 0.45
     assert "batch_seg_conf" in initial["groups"]["counting"]
     for cutoff in (0.09, 0.96):
         rejected = capture_client.put(path, json={"values": {"batch_seg_conf": cutoff}})
         assert rejected.status_code == 400
-    assert capture_client.get(path).json()["values"]["batch_seg_conf"] == 0.65
+    assert capture_client.get(path).json()["values"]["batch_seg_conf"] == 0.45
 
     for cutoff, mode in ((0.10, "batch"), (0.95, "single")):
         saved = capture_client.put(path, json={"values": {"batch_seg_conf": cutoff}})
