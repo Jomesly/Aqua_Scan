@@ -150,17 +150,21 @@ def dedupe(fish):
     return kept, dropped
 
 
-def suppress_fragments(fish, img_w, img_h, drop_edge_clutter=False):
+def suppress_fragments(fish, img_w, img_h, drop_edge_clutter=False, group_photo=False):
     """Drop specks (F1), small low-confidence fragments (F2), and optionally corner clutter (F3).
 
     Uses box area only (never mask coverage), protecting real fish with sparse polygon masks.
     In crowded trays (>= 6 detections), scales the relative fragment floor to the median fish
     rather than a fixed 2.5% frame floor so 20-50 tilapia trays keep every real fish.
+    `group_photo` is for a photo the operator declared a group: the median rule applies at every count, so
+    2-5 small or distant fish (~1.5-2% of the frame each) are never mistaken for fragments. Smart Capture
+    routing keeps the fixed floor below 6 detections, which is what drops fingers and hand clutter next to a
+    dominant fish.
     """
     enriched = [_enrich(f, img_w, img_h) for f in fish]
     if not enriched:
         return [], []
-    if len(enriched) >= CROWDED_MIN_COUNT:
+    if group_photo or len(enriched) >= CROWDED_MIN_COUNT:
         areas = sorted(float(f["box_frac"]) for f in enriched)
         mid = len(areas) // 2
         median_bf = areas[mid] if len(areas) % 2 else 0.5 * (areas[mid - 1] + areas[mid])
@@ -253,10 +257,11 @@ def merge_into_whole_fish(fish, screener_dets, img_w, img_h):
     return current
 
 
-def postprocess(raw_fish, screener_dets, img_w, img_h, drop_edge_clutter=False):
+def postprocess(raw_fish, screener_dets, img_w, img_h, drop_edge_clutter=False, group_photo=False):
     """Run deduplication, fragment suppression, and optional body+tail merge (Tilapia-only; no screener rescue)."""
     deduped, dupes = dedupe(raw_fish)
-    kept, suppressed = suppress_fragments(deduped, img_w, img_h, drop_edge_clutter=drop_edge_clutter)
+    kept, suppressed = suppress_fragments(deduped, img_w, img_h, drop_edge_clutter=drop_edge_clutter,
+                                          group_photo=group_photo)
     merged = merge_into_whole_fish(kept, screener_dets or [], img_w, img_h)
     return {
         "fish": merged,

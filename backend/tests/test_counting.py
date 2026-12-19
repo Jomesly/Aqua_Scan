@@ -108,6 +108,28 @@ def test_small_group_still_uses_the_fixed_frame_floor():
     assert [f["suppress_reason"] for f in dropped] == ["fragment"]
 
 
+def test_declared_group_photo_keeps_two_to_five_small_fish():
+    side = 1000
+    distant = [fish((100 + 300 * i, 100, 100 + 300 * i + 141, 241), 0.80) for i in range(3)]  # ~2.0% each
+    assert counting.suppress_fragments(distant, side, side)[0] == []  # Smart Capture routing: fixed floor
+    kept, dropped = counting.suppress_fragments(distant, side, side, group_photo=True)
+    assert len(kept) == 3 and dropped == []
+    one_small = [fish((100, 100, 241, 241), 0.80)]
+    assert len(counting.suppress_fragments(one_small, side, side, group_photo=True)[0]) == 1
+    mixed = [fish((0, 0, 203, 203), 0.85), fish((300, 0, 430, 130), 0.80), fish((500, 0, 630, 130), 0.80)]
+    assert len(counting.postprocess(mixed, [], side, side, group_photo=True)["fish"]) == 3
+
+
+def test_declared_group_photo_still_drops_specks_and_fragments_beside_larger_fish():
+    side = 1000
+    real = [fish((0, 0, 280, 280), 0.90), fish((400, 0, 680, 280), 0.90)]  # ~7.8% each
+    speck = fish((800, 800, 860, 860), 0.80)  # 0.36%
+    fragment = fish((700, 500, 780, 580), 0.70)  # 0.64%: under 35% of the median fish
+    kept, dropped = counting.suppress_fragments(real + [speck, fragment], side, side, group_photo=True)
+    assert {tuple(f["box"]) for f in kept} == {tuple(f["box"]) for f in real}
+    assert sorted(f["suppress_reason"] for f in dropped) == ["fragment", "speck"]
+
+
 def test_dedupe_runs_inside_a_crowded_tray():
     tray = [fish((10 + 160 * (i % 6), 10 + 160 * (i // 6), 150 + 160 * (i % 6), 150 + 160 * (i // 6)), 0.9)
             for i in range(12)]

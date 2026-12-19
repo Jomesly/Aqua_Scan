@@ -155,6 +155,18 @@ def test_edge_fish_with_a_narrow_box_is_counted_without_screening(batch_service,
                                "cls": "Tilapia", "conf": 0.47, "status": "Counted"}]
 
 
+def test_batch_counts_a_small_distant_group_instead_of_reading_it_as_fragments(batch_service, photo, tmp_path):
+    # 360 x 240 photo: each box is ~2% of the frame, under Smart Capture's 2.5% routing floor.
+    group = [detected_fish(10 + 110 * i, 20, width=42, height=41, score=0.80) for i in range(3)]
+    result = process_batch_photo(photo, batch_service.thresholds(), FakeSegmenter(group), tmp_path / "group.jpg")
+    assert result["fish_count"] == 3
+    assert not any("No tilapia found" in r for r in result["reasons"])
+    one = process_batch_photo(photo, batch_service.thresholds(),
+                              FakeSegmenter([detected_fish(10, 20, width=42, height=41, score=0.80)]),
+                              tmp_path / "one.jpg")
+    assert one["fish_count"] == 1
+
+
 def test_unavailable_segmenter_explains_why_nothing_was_counted(batch_service, photo, tmp_path):
     segmenter = SimpleNamespace(available=False)
     result = process_batch_photo(photo, batch_service.thresholds(), segmenter, tmp_path / "unavailable.jpg")

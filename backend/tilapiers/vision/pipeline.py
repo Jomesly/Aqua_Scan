@@ -186,7 +186,7 @@ def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45,
             segment_time_ms = (time.perf_counter() - ts) * 1000.0
         elif found is None:
             found = len(raw_fish)
-        pp = counting.postprocess(raw_fish, [], w_img, h_img)
+        pp = counting.postprocess(raw_fish, [], w_img, h_img, group_photo=True)  # declared group: keep small fish
         fish = pp["fish"][:MAX_BATCH_FISH]
         if not fish:
             reasons.append(f"No tilapia found above the batch threshold ({seg_conf:.0%}): "
