@@ -2,7 +2,7 @@ import {
   Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState,
   useSyncExternalStore,
 } from 'react';
-import { AlertCircle, CheckCircle2, ChevronRight, Info, Loader2, MoreHorizontal, TriangleAlert } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronRight, Eye, EyeOff, Info, Loader2, MoreHorizontal, TriangleAlert } from 'lucide-react';
 
 export function Card({ title, hint, icon: Icon, actions, children, className = '', flush = false, as: As = 'section', id }) {
   return (
@@ -101,6 +101,25 @@ export function Button({ busy, children, icon: Icon, className = '', disabled, .
   );
 }
 
+export function PasswordInput({ id, className = 'input', ...props }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="pw-field">
+      <input id={id} {...props} type={shown ? 'text' : 'password'} className={className} />
+      <button
+        type="button"
+        className="pw-toggle"
+        aria-label={shown ? 'Hide password' : 'Show password'}
+        aria-pressed={shown}
+        aria-controls={id}
+        onClick={() => setShown((v) => !v)}
+      >
+        {shown ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
+
 export function Field({ label, htmlFor, help, error, children }) {
   const helpId = help && !error ? `${htmlFor}-help` : null;
   const errorId = error ? `${htmlFor}-error` : null;
@@ -108,9 +127,14 @@ export function Field({ label, htmlFor, help, error, children }) {
   // Bind the help / error text to the control the label points at. Always map, so the child keeps its identity
   // (and focus) when an error appears or clears.
   const content = Children.map(children, (child) => {
-    if (!describedBy || !isValidElement(child) || child.props.id !== htmlFor) return child;
-    const own = child.props['aria-describedby'];
-    return cloneElement(child, { 'aria-describedby': own ? `${own} ${describedBy}` : describedBy });
+    if (!isValidElement(child) || child.props.id !== htmlFor) return child;
+    const extra = {};
+    if (describedBy) {
+      const own = child.props['aria-describedby'];
+      extra['aria-describedby'] = own ? `${own} ${describedBy}` : describedBy;
+    }
+    if (error) extra['aria-invalid'] = true;
+    return Object.keys(extra).length ? cloneElement(child, extra) : child;
   });
   return (
     <div className="field">

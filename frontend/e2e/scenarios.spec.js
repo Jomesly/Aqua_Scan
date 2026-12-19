@@ -172,21 +172,20 @@ for (const { viewport, theme } of displayMatrix) {
       const start = app.getByRole('button', { name: 'Start round' });
       await openRoute(app, '/sample', start);
       await expect(app.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(app.getByRole('radiogroup', { name: 'Capture mode' })).toHaveCount(0);
       await app.locator('.pond-pick label').filter({ hasText: 'Pond 1' }).click();
       await start.click();
       await expect(app).toHaveURL(/\/rounds\/\d+$/);
-      await expect(app.getByText('No fish yet. Add the first sampled fish.')).toBeVisible();
-      await app.getByRole('button', { name: 'Add fish' }).click();
+      await expect(app.getByText('Auto-detect (single fish or group photo)', { exact: true })).toBeVisible();
+      await app.locator('#smart-gallery-input').setInputFiles(demoPhotos.A);
       const fish = app.locator('.fish-card');
-      await expect(fish.getByRole('heading', { name: 'Fish F01' })).toBeVisible();
-      await expect(fish.getByText('Tap to take photo')).toHaveCount(2);
+      await expect(fish.getByRole('heading', { name: 'Fish F01' })).toBeVisible({ timeout: 30_000 });
+      await expect(fish.getByText('1 fish detected — Add Side B (other side) photo')).toBeVisible();
 
       const announcement = app.locator('main [role="status"][aria-live="polite"]');
-      for (const [side, photoPath] of Object.entries(demoPhotos)) {
-        await fish.locator(`input[type="file"][id$="-${side}"]`).setInputFiles(photoPath);
-        await expect(announcement).toContainText(new RegExp(`side ${side} screened: Skin erosion \\d+%\\.`, 'i'), {
-          timeout: 30_000,
-        });
+      await fish.locator('input[type="file"][id$="-B"]').setInputFiles(demoPhotos.B);
+      await expect(announcement).toContainText(/side B screened: Skin erosion \d+%\./i, { timeout: 30_000 });
+      for (const side of ['A', 'B']) {
         const photo = fish.getByRole('img', { name: new RegExp(`side ${side}`, 'i') });
         await expect(photo).toBeVisible();
         await expect(photo).toHaveAttribute('src', /\/annotated$/);

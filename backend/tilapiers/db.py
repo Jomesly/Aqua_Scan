@@ -1,5 +1,6 @@
 """SQLite storage. One connection shared across threads behind a lock (WAL mode)."""
 
+from contextlib import contextmanager
 import json
 import logging
 import re
@@ -106,6 +107,15 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 CREATE INDEX IF NOT EXISTS idx_fish_round ON fish(round_id);
 CREATE INDEX IF NOT EXISTS idx_photos_fish ON photos(fish_id);
+CREATE TABLE IF NOT EXISTS batch_checks (
+    round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+    batch_id TEXT NOT NULL,
+    system_count INTEGER NOT NULL,
+    hand_count INTEGER,
+    note TEXT,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (round_id, batch_id)
+);
 CREATE TABLE IF NOT EXISTS content (key TEXT PRIMARY KEY, title TEXT, body_md TEXT, updated_at REAL);
 """
 
@@ -114,6 +124,7 @@ class Database:
     def __init__(self, path, snapshot_before_migrate=True):
         self.path = str(path)
         self._lock = threading.RLock()
+        self._in_tx = False
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -262,10 +273,36 @@ class Database:
             row = self.conn.execute(sql, params).fetchone()
             return dict(row) if row else None
 
+    @contextmanager
+    def transaction(self):
+        """Atomic multi-statement transaction; suppresses intermediate commits in run()/insert()/update()."""
+        with self._lock:
+            if self._in_tx:
+                yield
+                return
+            self.conn.commit()
+            old_level = self.conn.isolation_level
+            self.conn.isolation_level = None
+            self._in_tx = True
+            try:
+                self.conn.execute("BEGIN")
+                yield
+                self.conn.execute("COMMIT")
+            except Exception:
+                try:
+                    self.conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            finally:
+                self._in_tx = False
+                self.conn.isolation_level = old_level
+
     def run(self, sql, params=()):
         with self._lock:
             cur = self.conn.execute(sql, params)
-            self.conn.commit()
+            if not self._in_tx:
+                self.conn.commit()
             return cur.lastrowid
 
     def insert(self, table, values):

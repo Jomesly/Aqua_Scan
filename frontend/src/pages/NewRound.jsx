@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Camera, CloudSun, Fish, Images, Sun, Trees } from 'lucide-react';
+import { Camera, CloudSun, Sparkles, Sun, Trees } from 'lucide-react';
 import { Button, Disclosure, Empty, Field, LoadError, Loading, Notice, Segmented } from '../components/ui';
 import { DemoTag } from '../components/Status';
 import { api, useResource } from '../lib/api';
@@ -17,7 +17,7 @@ export default function NewRound() {
   const { data: ponds, error, loading, reload } = useResource('/api/ponds');
   const [form, setForm] = useState({
     pond_id: params.get('pond') ? Number(params.get('pond')) : null, sampled_at: todayIso(), days_of_culture: '',
-    fish_count_n: '', capture_condition: 'open sunlight', notes: '', capture_mode: 'single',
+    fish_count_n: '', capture_condition: 'open sunlight', notes: '',
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -57,7 +57,7 @@ export default function NewRound() {
         pond_id: form.pond_id, sampled_at: form.sampled_at,
         days_of_culture: form.days_of_culture === '' ? null : Number(form.days_of_culture),
         fish_count_n: form.fish_count_n === '' ? null : Number(form.fish_count_n),
-        capture_condition: form.capture_condition, notes: form.notes || null, capture_mode: form.capture_mode,
+        capture_condition: form.capture_condition, notes: form.notes || null, capture_mode: 'auto',
       });
       navigate(`/rounds/${r.id}`);
     } catch (ex) { setErr(ex.message); setBusy(false); }
@@ -116,15 +116,11 @@ export default function NewRound() {
         </Field>
       </Disclosure>
 
-      <div className="field capture-mode">
-        <span className="label-text" id="mode-label">How will you photograph the fish?</span>
-        <Segmented name="mode" label="Capture mode" value={form.capture_mode}
-          onChange={(v) => setForm({ ...form, capture_mode: v })}
-          options={[{ value: 'single', label: 'Single fish', icon: Fish },
-            { value: 'batch', label: 'Batch photo', icon: Images }]} />
-      </div>
-
       <div className="scan-go">
+        <p className="xs muted smart-auto-hint">
+          <Sparkles size={14} aria-hidden="true" />
+          Auto-detect is on: photograph one fish or a group and Tilapiers routes it automatically.
+        </p>
         {err && <Notice kind="error">{err}</Notice>}
         <div className="row">
           <Button type="submit" className="primary scan-start" busy={busy} icon={Camera}>Start round</Button>

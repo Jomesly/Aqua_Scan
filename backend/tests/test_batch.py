@@ -10,36 +10,14 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 
 import cv2
-import numpy as np
 import pytest
-from fakes import FakeScreener
+from fakes import FakeScreener, FakeSegmenter, detected_fish
 from fastapi.testclient import TestClient
 
 from tilapiers.db import Database
 from tilapiers.main import create_app
 from tilapiers.services import Invalid, NotFound, Services
 from tilapiers.vision.pipeline import process_batch_photo
-
-
-class FakeSegmenter:
-    available = True
-
-    def __init__(self, fish=(), found=None):
-        self.fish = list(fish)
-        self.found = len(self.fish) if found is None else found
-
-    def predict(self, _img, conf):
-        assert conf == 0.65
-        return self.fish, self.found
-
-
-def detected_fish(x, y, width=24, height=24, score=0.95):
-    return {
-        "box": [x, y, x + width, y + height],
-        "seg_conf": score,
-        "rect": (x, y, width, height),
-        "mask": np.full((height, width), 255, dtype=np.uint8),
-    }
 
 
 class UnavailableScreener(FakeScreener):
@@ -60,18 +38,6 @@ def batch_service(settings):
 def batch_round(batch_service):
     pond = batch_service.create_pond({"name": "Batch pond"})
     return batch_service.create_round(pond["id"], {"capture_mode": "batch"}, "operator")
-
-
-@pytest.fixture
-def photo():
-    return np.full((240, 360, 3), 120, dtype=np.uint8)
-
-
-@pytest.fixture
-def jpeg(photo):
-    ok, data = cv2.imencode(".jpg", photo)
-    assert ok
-    return data.tobytes()
 
 
 def test_no_tilapia_explains_threshold_and_persists_no_fish(batch_service, batch_round, photo, jpeg, tmp_path):
@@ -252,11 +218,18 @@ def test_invalid_capture_mode_is_http_422(batch_client, mode):
 def test_batch_upload_contract_and_deletion_over_http(batch_client, jpeg):
     client, pond_id = batch_client
     files = {"file": ("pond.jpg", jpeg, "image/jpeg")}
-    single = client.post("/api/rounds", json={"pond_id": pond_id})
+    single = client.post("/api/rounds", json={"pond_id": pond_id, "capture_mode": "single"})
     assert single.status_code == 201
     rejected = client.post(f"/api/rounds/{single.json()['id']}/batch-photo", files=files)
     assert rejected.status_code == 400
     assert "single-fish" in rejected.json()["detail"]
+
+    default = client.post("/api/rounds", json={"pond_id": pond_id})
+    assert default.status_code == 201
+    assert default.json()["capture_mode"] == "auto"
+    auto = client.post(f"/api/rounds/{default.json()['id']}/batch-photo", files=files)
+    assert auto.status_code == 200
+    assert auto.json()["batch"]["fish_count"] == 1
 
     batch = client.post("/api/rounds", json={"pond_id": pond_id, "capture_mode": "batch"})
     assert batch.status_code == 201

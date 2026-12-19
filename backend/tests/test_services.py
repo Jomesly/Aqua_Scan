@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cv2
 import pytest
-from fakes import FakeScreener
+from fakes import FakeScreener, FakeSegmenter, detected_fish
 from synth import fish_photo
 
 from tilapiers.auth import hash_password
@@ -90,7 +90,7 @@ def test_legacy_draft_upload_screens_without_markers(svc, rnd):
     assert all(fish[key] is None for key in ("length_cm", "area_cm2", "est_weight_g", "k"))
 
 
-def test_retake_replaces_side_without_counting_quality_note_as_failure(svc, rnd):
+def test_retake_replaces_side_but_keeps_the_blurry_upload_in_quality_stats(svc, rnd):
     fish = svc.add_fish(rnd["id"])
     first = svc.upload_photo(fish["id"], "A", _jpg(fish_photo(blur=True)))
     assert first["photo"]["ok"]
@@ -99,7 +99,17 @@ def test_retake_replaces_side_without_counting_quality_note_as_failure(svc, rnd)
     assert out["photo"]["id"] != first["photo"]["id"]
     assert out["photo"]["ok"]
     assert svc.get_round(rnd["id"])["fish"][0]["photos"] == [out["photo"]]
-    assert svc.retake_stats()["failed"] == 0
+    assert svc.db.one("SELECT ok FROM photos WHERE id = ?", (first["photo"]["id"],))["ok"] == 1
+    assert svc.retake_stats() == {"total": 2, "failed": 1, "rate": 0.5}
+
+
+def test_retake_stats_count_a_shared_group_photo_once(svc, rnd, jpeg):
+    group = svc.create_round(rnd["pond_id"], {"capture_mode": "batch"}, "operator")
+    svc._segmenter = FakeSegmenter([detected_fish(30, 20, 60, 50), detected_fish(180, 90, 60, 50)])
+    result = svc.upload_batch_photo(group["id"], jpeg)
+    assert result["batch"]["fish_count"] == 2
+    assert svc.db.one("SELECT COUNT(*) AS n FROM photos WHERE ok = 1")["n"] == 2
+    assert svc.retake_stats() == {"total": 1, "failed": 1, "rate": 1.0}
 
 
 def test_empty_round_completes_as_insufficient(svc, rnd):

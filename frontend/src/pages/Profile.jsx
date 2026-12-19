@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { BookOpen, CircleHelp, KeyRound, Save } from 'lucide-react';
-import { Button, Card, Disclosure, Field, Notice, useToast } from '../components/ui';
+import { Link, useNavigate } from 'react-router-dom';
+import { BookOpen, CircleHelp, KeyRound, LogOut, Save } from 'lucide-react';
+import { Button, Card, Disclosure, Field, Notice, PasswordInput, useToast } from '../components/ui';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 export default function Profile() {
-  const { user, refresh } = useAuth();
+  const { user, refresh, logout } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
   const [name, setName] = useState(user.full_name || '');
   const [pw, setPw] = useState({ current_password: '', new_password: '', confirm: '' });
@@ -16,6 +17,7 @@ export default function Profile() {
   const saveName = async (e) => {
     e.preventDefault();
     setBusy('name');
+    setError(null);
     try {
       await api.patch('/api/profile', { full_name: name });
       await refresh();
@@ -34,6 +36,16 @@ export default function Profile() {
       toast('Password changed. Please log in again.');
       await refresh(); // the change revokes this session, so this sends the user to the login page
     } catch (err) { setError(err.message); } finally { setBusy(null); }
+  };
+
+  const handleSignOut = async () => {
+    setBusy('logout');
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -56,20 +68,28 @@ export default function Profile() {
         <Disclosure summary="Change password">
           <form onSubmit={savePw} className="stack">
             <Field label="Current password" htmlFor="cur">
-              <input id="cur" type="password" className="input" autoComplete="current-password" value={pw.current_password}
+              <PasswordInput id="cur" autoComplete="current-password" value={pw.current_password}
                 onChange={(e) => setPw({ ...pw, current_password: e.target.value })} required />
             </Field>
             <Field label="New password" htmlFor="new" help="At least 6 characters.">
-              <input id="new" type="password" className="input" autoComplete="new-password" value={pw.new_password}
+              <PasswordInput id="new" autoComplete="new-password" value={pw.new_password}
                 onChange={(e) => setPw({ ...pw, new_password: e.target.value })} required />
             </Field>
             <Field label="Repeat new password" htmlFor="rep">
-              <input id="rep" type="password" className="input" autoComplete="new-password" value={pw.confirm}
+              <PasswordInput id="rep" autoComplete="new-password" value={pw.confirm}
                 onChange={(e) => setPw({ ...pw, confirm: e.target.value })} required />
             </Field>
             <div><Button type="submit" busy={busy === 'pw'} icon={KeyRound}>Change password</Button></div>
           </form>
         </Disclosure>
+        <Card title="Session">
+          <p className="small muted">Sign out of this browser and revoke the current session cookie.</p>
+          <div style={{ marginTop: 12 }}>
+            <Button type="button" className="danger" busy={busy === 'logout'} icon={LogOut} onClick={handleSignOut}>
+              Sign out
+            </Button>
+          </div>
+        </Card>
       </div>
       <Card title="Help & information" className="narrow">
         <div className="row wrap">

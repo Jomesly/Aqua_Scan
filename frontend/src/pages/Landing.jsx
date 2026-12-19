@@ -16,18 +16,18 @@ const PROOF = [
 const STEPS = [
   {
     icon: Camera,
-    title: 'Photograph each sampled fish',
-    body: 'Lay each sampled fish on a plain surface and photograph both sides with a phone, or take one batch photo of many fish at once. No printed board or markers needed.',
+    title: 'Take a photo — single or group',
+    body: 'Upload a photo of one fish or a whole group on a plain surface. Smart Capture auto-detects whether to prompt for Side B or outline, number, and count every tilapia in the frame.',
   },
   {
     icon: Ruler,
-    title: 'Tilapiers screens each fish',
-    body: 'A YOLOv8 model flags visible skin erosion and red sores. The scale weight and ruler length you enter give each fish its size and condition factor K.',
+    title: 'Hybrid YOLO screens & counts',
+    body: 'YOLO11s-seg outlines and counts crowded groups while YOLOv8s flags visible skin erosion and red sores. Manual scale weight and ruler length compute condition factor K.',
   },
   {
     icon: Stethoscope,
-    title: 'See the result right away',
-    body: 'Each fish shows its defect flag and Health status on the spot. Complete the round and the pond gets a Health status and a Harvest readiness status.',
+    title: 'Review results & hand counts',
+    body: 'Each fish shows its defect flag and Health status right away, group photos compare system counts against hand counts, and completed rounds update pond readiness.',
   },
 ];
 
@@ -35,17 +35,17 @@ const ROLES = [
   {
     icon: UserRound,
     name: 'At the pond',
-    items: ['Start a sampling round from a phone', 'Single fish or one batch photo of many', 'Retake a photo while the fish is still out'],
+    items: ['Start a sampling round with auto-detect capture', 'Single fish (Side A & B) or group photo counting', 'Retake a photo while the fish is still out'],
   },
   {
     icon: Stethoscope,
     name: 'Checking results',
-    items: ['Confirm or correct flagged fish', 'Compare the screen with your own call', 'Track agreement over time'],
+    items: ['Confirm or correct flagged fish', 'Compare system fish counts against hand counts', 'Track agreement and round history over time'],
   },
   {
     icon: Wrench,
     name: 'Settings',
-    items: ['Add and archive ponds', 'Set status cutoffs with BFAR', 'Refit the weight model from real scale data'],
+    items: ['Add and archive ponds', 'Tune screening & counting cutoffs with BFAR', 'Back up and restore records and photos'],
   },
 ];
 
@@ -128,11 +128,11 @@ export default function Landing() {
         <section className="lp-hero">
           <div className="lp-container lp-hero-grid">
             <div className="lp-hero-copy">
-              <span className="lp-eyebrow"><span className="lp-dot-live" />For Nile tilapia grow-out ponds</span>
-              <h1>Know which fish are sick, how heavy they are, and when to harvest.</h1>
+              <span className="lp-eyebrow"><span className="lp-dot-live" />CS 401 – Thesis 2 · Hybrid YOLOv11 Web Framework</span>
+              <h1>Health monitoring and batch identification for Nile tilapia ponds.</h1>
               <p className="lp-lede">
-                Photograph 20 fish with your phone. Tilapiers flags visible skin defects, tracks each
-                fish’s weight, and tells you whether the pond is ready to harvest, round after round.
+                Take a photo with your phone. Tilapiers auto-detects single fish (screening both sides for skin
+                defects) or group photos (outlining, numbering, and counting every fish), round after round.
               </p>
               <div className="lp-cta">
                 <Link to={primary.to} className="btn primary lp-btn-lg">{primary.label}<ArrowRight size={18} aria-hidden="true" /></Link>

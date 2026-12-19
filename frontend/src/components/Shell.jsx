@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  BookOpen, Camera, CircleHelp, ClipboardCheck, Info, LayoutDashboard, LogOut, Moon,
+  BookOpen, Camera, CircleHelp, ClipboardCheck, History, Info, LayoutDashboard, LogOut, Moon,
   Settings, Sun, UserRound, Waves,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
@@ -52,11 +52,12 @@ const NAV = [
   { to: '/', label: 'Home', icon: LayoutDashboard, end: true },
   { to: '/sample', label: 'Scan', icon: Camera },
   { to: '/ponds', label: 'Ponds', icon: Waves },
+  { to: '/history', label: 'History', icon: History },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 const PAGE_TITLES = [
-  ['/ponds/', 'Pond'], ['/ponds', 'Ponds'], ['/rounds/', 'Sampling round'], ['/sample', 'New sampling round'],
+  ['/ponds/', 'Pond'], ['/ponds', 'Ponds'], ['/history', 'History'], ['/rounds/', 'Sampling round'], ['/sample', 'New sampling round'],
   ['/evaluation', 'Results & accuracy'], ['/settings', 'Settings'], ['/faqs', 'FAQs'], ['/about', 'About Us'],
   ['/profile', 'Profile'],
 ];

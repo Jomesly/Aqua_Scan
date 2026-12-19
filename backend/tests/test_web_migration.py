@@ -113,6 +113,10 @@ def test_base_upgrade_preserves_demo_records_and_makes_one_local_snapshot(old_db
             "SELECT id, username, pw_hash, active FROM users ORDER BY id"
         )] == users
         assert db.all("SELECT DISTINCT capture_mode FROM rounds") == [{"capture_mode": "single"}]
+        assert {r["name"] for r in db.all("PRAGMA table_info(batch_checks)")} == {
+            "round_id", "batch_id", "system_count", "hand_count", "note", "updated_at",
+        }
+        assert db.all("SELECT * FROM batch_checks") == []
         assert db.one("SELECT status, reasons_json FROM fish WHERE id = 1") == {
             "status": LABEL, "reasons_json": json.dumps([LABEL]),
         }
@@ -213,6 +217,7 @@ def test_restore_base_backup_upgrades_schema_and_rebases_media(old_db, settings,
         svc.create_pond({"name": "Replaced by restore"})
         svc.restore_zip(backup)
         assert row_counts(db.conn) == counts
+        assert db.all("SELECT * FROM batch_checks") == []
         assert "CHECK" not in db.one("SELECT sql FROM sqlite_master WHERE name = 'users'")["sql"]
         if demo:
             assert db.one("SELECT name FROM ponds WHERE id = 1")["name"] == "Pond 1 - Earthen (demo)"
@@ -228,6 +233,30 @@ def test_restore_base_backup_upgrades_schema_and_rebases_media(old_db, settings,
             assert svc.get_content("about")["body_md"] == "Notes edited by the pond operator."
             assert list(settings.uploads_dir.iterdir()) == []
     assert list(settings.data_dir.glob("*.pre-migrate-*")) == []
+
+
+def test_auto_round_and_live_batch_check_round_trip(capture_client, capture_url, photo_upload):
+    client = capture_client
+    capture = client.post(f"{capture_url}/capture", files=photo_upload)
+    assert capture.status_code == 200
+    batch = capture.json()["batch"]
+    path = f"{capture_url}/batches/{batch['id']}"
+    assert client.post(f"{capture_url}/complete").status_code == 200
+    assert client.patch(path, json={"hand_count": 3, "note": "After completion"}).status_code == 200
+    original = client.get(batch["annotated_url"]).content
+    backup = client.get("/api/backup")
+    assert backup.status_code == 200
+    assert client.patch(path, json={"hand_count": 8}).status_code == 200
+    svc = client.app.state.services
+    svc.restore_zip(backup.content)
+    restored = svc.get_round(capture.json()["round"]["id"])
+    assert (restored["capture_mode"], restored["status"]) == ("auto", "completed")
+    [check] = restored["batches"]
+    assert (check["id"], check["system_count"], check["hand_count"], check["note"]) == (
+        batch["id"], 2, 3, "After completion",
+    )
+    photo = restored["fish"][0]["photos"][0]
+    assert Path(svc.photo_file(photo["id"], "annotated")).read_bytes() == original
 
 
 def test_non_demo_upgrade_keeps_admin_refreshes_base_faq_and_keeps_edited_about(old_db, settings):

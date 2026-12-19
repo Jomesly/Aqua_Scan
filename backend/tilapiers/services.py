@@ -5,6 +5,8 @@ import csv
 import io
 import json
 import logging
+import math
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -21,14 +23,15 @@ from . import auth
 from .db import Database
 from .rules import evaluation as ev
 from .rules import harvest, health, weight
-from .rules.thresholds import FRACTIONS, GROUPS, LABELS, MIN_INT, POSITIVE, Thresholds
+from .rules.thresholds import BOUNDS, FRACTIONS, GROUPS, LABELS, MIN_INT, POSITIVE, Thresholds
 from .vision import pipeline, quality
 
 log = logging.getLogger(__name__)
 
 SIDES = ("A", "B")
-CAPTURE_MODES = ("single", "batch")
-BATCH_SEG_CONF = 0.65
+CAPTURE_MODES = ("single", "batch", "auto")
+BATCH_ID_RE = re.compile(r"^\d{1,20}$")
+FISH_CODE_RE = re.compile(r"^F(\d+)$")
 # Uncompressed size cap for a backup being restored (the upload itself is capped at 2 GB in api.py).
 MAX_RESTORE_EXPANDED_BYTES = 8 * 1024 * 1024 * 1024
 TECH_SIGNS = ("none", "erosion", "red_sores", "other")
@@ -42,6 +45,20 @@ class NotFound(Exception):
 
 class Invalid(Exception):
     pass
+
+
+class Conflict(Exception):
+    pass
+
+
+_UNSET = object()
+
+
+def _csv_safe(value):
+    """Guard against spreadsheet formula injection on string cells."""
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def _today():
@@ -96,6 +113,9 @@ class Services:
         for k in FRACTIONS:
             if not 0 <= getattr(new, k) <= 1:
                 raise Invalid(f"{LABELS[k]} must be between 0 and 1.")
+        for k, (low, high) in BOUNDS.items():
+            if not low <= getattr(new, k) <= high:
+                raise Invalid(f"{LABELS[k]} must be between {low:.2f} and {high:.2f}.")
         for k in POSITIVE:
             if getattr(new, k) <= 0:
                 raise Invalid(f"{LABELS[k]} must be above 0.")
@@ -221,7 +241,7 @@ class Services:
         capture_mode = data.get("capture_mode")
         capture_mode = "single" if capture_mode is None else capture_mode
         if capture_mode not in CAPTURE_MODES:
-            raise Invalid("Capture mode must be single or batch.")
+            raise Invalid("Capture mode must be single, batch, or auto.")
         sampled_at = data.get("sampled_at") or _today()
         doc = data.get("days_of_culture")
         if doc in (None, "") and pond.get("stocked_at"):
@@ -290,17 +310,28 @@ class Services:
         return self.get_round(round_id)
 
     # ------------------------------------------------------------------ fish
+    def _next_fish_code(self, round_id):
+        """Next F<nn> code for single fish, independent of batch fish codes and resilient to deletions."""
+        rows = self.db.all("SELECT code FROM fish WHERE round_id = ?", (round_id,))
+        nums = []
+        for row in rows:
+            m = FISH_CODE_RE.match(row["code"] or "")
+            if m:
+                nums.append(int(m.group(1)))
+        return f"F{max(nums, default=0) + 1:02d}"
+
     def add_fish(self, round_id, data=None, source="real"):
-        r = self._round_row(round_id)
-        if r["status"] != "draft":
-            raise Invalid("Fish can only be added to a draft round.")
-        data = data or {}
-        n = self.db.one("SELECT COUNT(*) n FROM fish WHERE round_id = ?", (round_id,))["n"]
-        fid = self.db.insert("fish", {"round_id": round_id, "code": data.get("code") or f"F{n + 1:02d}",
-                                      "scale_weight_g": data.get("scale_weight_g"),
-                                      "ruler_length_cm": data.get("ruler_length_cm"), "source": source,
-                                      "status": health.UNSCREENED})
-        return self.get_fish(fid)
+        with self._round_lock:
+            r = self._round_row(round_id)
+            if r["status"] != "draft":
+                raise Invalid("Fish can only be added to a draft round.")
+            data = data or {}
+            code = data.get("code") or self._next_fish_code(round_id)
+            fid = self.db.insert("fish", {"round_id": round_id, "code": code,
+                                          "scale_weight_g": data.get("scale_weight_g"),
+                                          "ruler_length_cm": data.get("ruler_length_cm"), "source": source,
+                                          "status": health.UNSCREENED})
+            return self.get_fish(fid)
 
     def get_fish(self, fish_id):
         f = self.db.one("SELECT * FROM fish WHERE id = ?", (fish_id,))
@@ -330,13 +361,31 @@ class Services:
         return self.get_fish(fish_id)
 
     def delete_fish(self, fish_id):
-        f = self.db.one("SELECT f.id, r.status FROM fish f JOIN rounds r ON r.id = f.round_id WHERE f.id = ?",
-                        (fish_id,))
-        if not f:
-            raise NotFound("Fish not found")
-        if f["status"] != "draft":
-            raise Invalid("A completed round cannot be edited.")
-        self.db.run("DELETE FROM fish WHERE id = ?", (fish_id,))
+        with self._round_lock:
+            f = self.db.one("SELECT f.id, f.round_id, r.status FROM fish f JOIN rounds r ON r.id = f.round_id "
+                            "WHERE f.id = ?", (fish_id,))
+            if not f:
+                raise NotFound("Fish not found")
+            if f["status"] != "draft":
+                raise Invalid("A completed round cannot be edited.")
+            round_id = f["round_id"]
+            photos = self.db.all("SELECT path, annotated_path, result_json FROM photos WHERE fish_id = ?", (fish_id,))
+            batch_ids = set()
+            batch_paths = []
+            for p in photos:
+                b = json.loads(p.get("result_json") or "{}").get("batch")
+                if b and b.get("id"):
+                    batch_ids.add(str(b["id"]))
+                    batch_paths.append((p["path"], p["annotated_path"]))
+            self.db.run("DELETE FROM fish WHERE id = ?", (fish_id,))
+            # If this was the last fish referencing a batch photo, clean up the shared files and batch_checks row.
+            for bid in batch_ids:
+                still = any(b["id"] == bid for _, b in self._batch_photo_rows(round_id))
+                if not still:
+                    self.db.run("DELETE FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, bid))
+                    for raw_p, ann_p in batch_paths:
+                        self._unlink_upload(raw_p, round_id)
+                        self._unlink_upload(ann_p, round_id)
 
     def _fish_view(self, f):
         f = dict(f)
@@ -351,7 +400,7 @@ class Services:
         return {"id": p["id"], "side": p["side"], "ok": bool(p["ok"]), "reasons": res.get("reasons", []),
                 "top": res.get("top"), "length_cm": res.get("length_cm"), "quality": res.get("quality"),
                 "board": res.get("board"), "outline_method": (res.get("outline") or {}).get("method"),
-                "batch": res.get("batch"),
+                "batch": res.get("batch"), "capture": res.get("capture"), "inference_ms": res.get("inference_ms"),
                 "url": f"/api/photos/{p['id']}/raw",
                 "annotated_url": f"/api/photos/{p['id']}/annotated" if p.get("annotated_path") else None}
 
@@ -388,15 +437,32 @@ class Services:
         photo = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
         return {"photo": photo, "fish": fish}
 
-    # ------------------------------------------------------------------ batch photo mode
+    # ------------------------------------------------------------------ batch photo & Smart Capture
     @property
     def segmenter(self):
-        """The batch segmenter, loaded on the first batch photo so single-fish use never pays for it."""
+        """The batch segmenter, loaded on the first batch/capture photo so single-fish use never pays for it."""
         if self._segmenter is None:
             from .vision.segmentation import Segmenter
 
             self._segmenter = Segmenter(self.settings.seg_weights)
         return self._segmenter
+
+    def segmenter_info(self):
+        """Metadata about the batch segmentation model without eagerly loading PyTorch weights."""
+        if self._segmenter is not None:
+            if hasattr(self._segmenter, "info"):
+                return self._segmenter.info()
+            return {"name": getattr(self._segmenter, "name", "segmenter"),
+                    "available": bool(getattr(self._segmenter, "available", False)),
+                    "error": getattr(self._segmenter, "error", None), "path": None}
+        path = self.settings.seg_weights
+        exists = bool(path and Path(path).exists())
+        return {
+            "name": Path(path).stem if path else "none",
+            "available": exists,
+            "error": None if exists else f"Weights not found: {path}",
+            "path": str(path) if path else None,
+        }
 
     def _batch_photo_rows(self, round_id):
         rows = self.db.all("SELECT p.* FROM photos p JOIN fish f ON f.id = p.fish_id "
@@ -409,17 +475,36 @@ class Services:
         return out
 
     def _batches(self, round_id):
-        """One entry per batch photo of a round, oldest first, counted from the fish still in it."""
+        """One entry per batch photo of a round, oldest first, merged with live batch_checks (hand_count)."""
+        checks = {
+            row["batch_id"]: row
+            for row in self.db.all("SELECT * FROM batch_checks WHERE round_id = ?", (round_id,))
+        }
         groups = {}
         for p, b in self._batch_photo_rows(round_id):
-            g = groups.setdefault(b["id"], {"id": b["id"], "n": b["n"], "raw_url": f"/api/photos/{p['id']}/raw",
-                                             "annotated_url": f"/api/photos/{p['id']}/annotated"
-                                             if p.get("annotated_path") else None,
-                                             "fish_count": 0, "healthy_count": 0, "flagged_count": 0,
-                                             "reasons": json.loads(p["result_json"]).get("reasons", [])})
+            res = json.loads(p.get("result_json") or "{}")
+            bid = str(b["id"])
+            chk = checks.get(bid)
+            g = groups.setdefault(bid, {
+                "id": bid,
+                "n": b["n"],
+                "raw_url": f"/api/photos/{p['id']}/raw",
+                "annotated_url": f"/api/photos/{p['id']}/annotated" if p.get("annotated_path") else None,
+                "fish_count": 0,
+                "healthy_count": 0,
+                "flagged_count": 0,
+                "reasons": res.get("reasons", []),
+                "inference_ms": res.get("inference_ms"),
+                "system_count": chk["system_count"] if chk else b.get("fish_count"),
+                "hand_count": chk["hand_count"] if chk else None,
+                "note": chk["note"] if chk else None,
+            })
             g["fish_count"] += 1
             g["healthy_count"] += b.get("status") == pipeline.STATUS_HEALTHY
             g["flagged_count"] += b.get("status") == pipeline.STATUS_FLAGGED
+        for g in groups.values():
+            if g["system_count"] is None:
+                g["system_count"] = g["fish_count"]
         return sorted(groups.values(), key=lambda g: g["n"])
 
     @staticmethod
@@ -429,8 +514,10 @@ class Services:
         return {"ok": True, "reasons": result["reasons"], "quality": result["quality"], "board": None,
                 "outline": None, "detections": [{**top, "box": f["box"]}] if top else [], "top": top,
                 "length_cm": None, "area_cm2": None, "annotated": result["annotated"],
+                "inference_ms": result.get("inference_ms"),
                 "batch": {**batch, "index": f["index"], "box": f["box"], "seg_conf": f["seg_conf"],
-                          "status": f["status"], "fish_count": result["fish_count"]}}
+                          "status": f["status"], "fish_count": result["fish_count"],
+                          "rescued": bool(f.get("rescued", False))}}
 
     def _unlink_upload(self, path, round_id):
         """Remove a stored photo, but only inside this round's own folder (paths can come from a restored backup)."""
@@ -447,14 +534,50 @@ class Services:
         r = self._round_row(round_id)
         if r["status"] != "draft":
             raise Invalid("A completed round cannot be edited.")
-        if r.get("capture_mode") != "batch":
+        if r.get("capture_mode") not in ("batch", "auto"):
             raise Invalid("This round takes single-fish photos.")
+
+    def _check_auto_round(self, round_id):
+        r = self._round_row(round_id)
+        if r["status"] != "draft":
+            raise Invalid("A completed round cannot be edited.")
+        if r.get("capture_mode") != "auto":
+            raise Invalid("This round does not use auto-detect capture.")
+
+    def _insert_batch_check(self, round_id, batch_id, system_count):
+        self.db.run(
+            "INSERT INTO batch_checks (round_id, batch_id, system_count, hand_count, note, updated_at) "
+            "VALUES (?, ?, ?, NULL, NULL, ?) "
+            "ON CONFLICT(round_id, batch_id) DO UPDATE SET system_count = excluded.system_count, "
+            "updated_at = excluded.updated_at",
+            (round_id, str(batch_id), int(system_count), time.time()),
+        )
+
+    def _reserve_stamp(self, round_id, prefix):
+        """Reserve a unique millisecond stamp and raw path under `_round_lock`."""
+        taken = {b["id"] for b in self._batches(round_id)}
+        # Also avoid colliding with single-fish capture ids in this round
+        for p in self.db.all("SELECT p.result_json FROM photos p JOIN fish f ON f.id = p.fish_id "
+                             "WHERE f.round_id = ? AND p.current = 1", (round_id,)):
+            cap = json.loads(p.get("result_json") or "{}").get("capture")
+            if cap and cap.get("id"):
+                taken.add(str(cap["id"]))
+        d = self._round_dir(round_id)
+        stamp = int(time.time() * 1000)
+        while (
+            str(stamp) in taken
+            or (d / f"{prefix}_{stamp}.jpg").exists()
+            or (d / f"batch_{stamp}.jpg").exists()
+            or (d / f"capture_{stamp}.jpg").exists()
+        ):
+            stamp += 1
+        return stamp, d / f"{prefix}_{stamp}.jpg", d / f"{prefix}_{stamp}_annotated.jpg"
 
     def upload_batch_photo(self, round_id, data):
         """Batch photo: every tilapia found becomes a fish of this round (code B<n>-<index>).
 
         The batch id and file names are reserved under the round lock; inference runs without it; the fish are
-        written under it again after re-checking that the round is still an open batch round.
+        written under it again after re-checking that the round is still an open batch/auto round.
         """
         self._check_batch_round(round_id)
         try:
@@ -463,20 +586,11 @@ class Services:
             raise Invalid("That file is not a readable photo.") from exc
         with self._round_lock:
             self._check_batch_round(round_id)
-            # Batch id = upload time in ms, bumped until unique; the raw file is written before the lock is
-            # released, so a concurrent upload sees it and never shares the id or the files.
-            taken = {b["id"] for b in self._batches(round_id)}
-            d = self._round_dir(round_id)
-            stamp = int(time.time() * 1000)
-            while str(stamp) in taken or (d / f"batch_{stamp}.jpg").exists():
-                stamp += 1
-            raw = d / f"batch_{stamp}.jpg"
-            ann = d / f"batch_{stamp}_annotated.jpg"
+            stamp, raw, ann = self._reserve_stamp(round_id, "batch")
             if not cv2.imwrite(str(raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90]):
                 raise Invalid("The photo could not be saved.")
             gen = self._restore_gen
-        # Screening writes the annotation outside the photos folder; it is moved in only once the fish are kept,
-        # so an upload overtaken by a restore can never add to or overwrite the restored photos.
+            t = self.thresholds()
         pending = self.settings.data_dir / ".pending"
         pending.mkdir(parents=True, exist_ok=True)
         ann_tmp = pending / f"round{round_id}_batch_{stamp}_{threading.get_ident()}_annotated.jpg"
@@ -488,8 +602,8 @@ class Services:
             self._unlink_upload(ann, round_id)
 
         try:
-            result = pipeline.process_batch_photo(img, self.thresholds(), self.segmenter, self.screener, ann_tmp,
-                                                  seg_conf=BATCH_SEG_CONF)
+            result = pipeline.process_batch_photo(img, t, self.segmenter, self.screener, ann_tmp,
+                                                  seg_conf=t.batch_seg_conf)
         except Exception:
             ann_tmp.unlink(missing_ok=True)
             discard()
@@ -503,17 +617,22 @@ class Services:
                     self._check_batch_round(round_id)
                 except NotFound as exc:
                     raise Invalid("The round was deleted while the photo was being screened.") from exc
-                if result["annotated"] and result["fish"]:
+                has_ann = False
+                if result["annotated"] and result["fish"] and ann_tmp.exists():
                     ann_tmp.replace(ann)
+                    has_ann = True
+                result_store = {**result, "annotated": has_ann}
                 batch = {"id": str(stamp), "n": max((b["n"] for b in self._batches(round_id)), default=0) + 1}
                 for f in result["fish"]:
                     fid = self.db.insert("fish", {"round_id": round_id, "code": f"B{batch['n']}-{f['index']:02d}",
                                                   "source": "real", "status": health.UNSCREENED})
                     fids.append(fid)
                     self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw),
-                                              "annotated_path": str(ann) if result["annotated"] else None, "ok": 1,
-                                              "result_json": json.dumps(self._batch_fish_result(result, f, batch))})
+                                              "annotated_path": str(ann) if has_ann else None, "ok": 1,
+                                              "result_json": json.dumps(self._batch_fish_result(result_store, f, batch))})
                     self.reprocess_fish(fid)
+                if fids:
+                    self._insert_batch_check(round_id, batch["id"], result["fish_count"])
             except Exception:
                 for fid in fids:
                     self._drop_fish(fid)
@@ -524,23 +643,396 @@ class Services:
             if not fids:  # nothing refers to the photo: do not keep it
                 discard()
             summary = {k: result[k] for k in ("fish_count", "healthy_count", "flagged_count", "fish", "reasons",
-                                              "quality")}
+                                              "quality", "inference_ms")}
             view = next((b for b in self._batches(round_id) if b["id"] == batch["id"]), None)
             return {"batch": {**summary, "id": batch["id"], "n": batch["n"],
+                              "system_count": view["system_count"] if view else result["fish_count"],
+                              "hand_count": view["hand_count"] if view else None,
+                              "note": view["note"] if view else None,
                               "annotated_url": view["annotated_url"] if view else None,
                               "raw_url": view["raw_url"] if view else None},
                     "round": self.get_round(round_id)}
 
-    def delete_batch(self, round_id, batch_id):
+    def capture_photo(self, round_id, data, force_mode="auto"):
+        """Smart auto-detect capture: routes to none, single (Side A), or batch (2+ fish)."""
+        if force_mode not in ("auto", "single", "batch"):
+            raise Invalid("force_mode must be auto, single, or batch.")
+        self._check_auto_round(round_id)
+        try:
+            img = quality.load(data)
+        except Exception as exc:
+            raise Invalid("That file is not a readable photo.") from exc
+        with self._round_lock:
+            self._check_auto_round(round_id)
+            stamp, raw, ann = self._reserve_stamp(round_id, "capture")
+            if not cv2.imwrite(str(raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90]):
+                raise Invalid("The photo could not be saved.")
+            gen = self._restore_gen
+            t = self.thresholds()
+
+        pending = self.settings.data_dir / ".pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        ann_tmp = pending / f"round{round_id}_capture_{stamp}_{threading.get_ident()}_annotated.jpg"
+
+        def discard():
+            if self._restore_gen != gen:
+                return
+            self._unlink_upload(raw, round_id)
+            self._unlink_upload(ann, round_id)
+
+        try:
+            cap = pipeline.process_capture(img, t, self.segmenter, self.screener, ann_tmp,
+                                           seg_conf=t.batch_seg_conf, force_mode=force_mode)
+        except Exception:
+            ann_tmp.unlink(missing_ok=True)
+            discard()
+            raise
+
+        fids = []
+        with self._round_lock:
+            try:
+                if self._restore_gen != gen:
+                    raise Invalid("A backup was restored while the photo was being screened. Upload it again.")
+                try:
+                    self._check_auto_round(round_id)
+                except NotFound as exc:
+                    raise Invalid("The round was deleted while the photo was being screened.") from exc
+
+                mode = cap["detected_mode"]
+                if mode == "none":
+                    discard()
+                    return {
+                        "detected_mode": "none",
+                        "capture_id": None,
+                        "forced": cap["forced"],
+                        "inference_ms": cap["inference_ms"],
+                        "quality": cap["quality"],
+                        "reasons": cap["reasons"],
+                        "tips": cap["tips"],
+                        "fish": None,
+                        "photo": None,
+                        "batch": None,
+                        "round": self.get_round(round_id),
+                    }
+
+                if mode == "single":
+                    res = cap["single"]
+                    has_ann = False
+                    if res["annotated"] and ann_tmp.exists():
+                        ann_tmp.replace(ann)
+                        has_ann = True
+                    res_store = {**res, "annotated": has_ann, "capture": {"id": str(stamp), "mode": "single"}}
+                    code = self._next_fish_code(round_id)
+                    fid = self.db.insert("fish", {"round_id": round_id, "code": code,
+                                                  "source": "real", "status": health.UNSCREENED})
+                    fids.append(fid)
+                    pid = self.db.insert("photos", {
+                        "fish_id": fid, "side": "A", "path": str(raw),
+                        "annotated_path": str(ann) if has_ann else None,
+                        "ok": int(res["ok"]), "result_json": json.dumps(res_store),
+                    })
+                    fish_view = self.reprocess_fish(fid)
+                    photo_view = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
+                    return {
+                        "detected_mode": "single",
+                        "capture_id": str(stamp),
+                        "forced": cap["forced"],
+                        "inference_ms": cap["inference_ms"],
+                        "quality": cap["quality"],
+                        "reasons": cap["reasons"],
+                        "tips": [],
+                        "fish": fish_view,
+                        "photo": photo_view,
+                        "batch": None,
+                        "round": self.get_round(round_id),
+                    }
+
+                # mode == "batch"
+                result = cap["batch"]
+                has_ann = False
+                if result["annotated"] and result["fish"] and ann_tmp.exists():
+                    ann_tmp.replace(ann)
+                    has_ann = True
+                result_store = {**result, "annotated": has_ann}
+                batch = {"id": str(stamp), "n": max((b["n"] for b in self._batches(round_id)), default=0) + 1}
+                for f in result["fish"]:
+                    fid = self.db.insert("fish", {"round_id": round_id, "code": f"B{batch['n']}-{f['index']:02d}",
+                                                  "source": "real", "status": health.UNSCREENED})
+                    fids.append(fid)
+                    self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw),
+                                              "annotated_path": str(ann) if has_ann else None, "ok": 1,
+                                              "result_json": json.dumps(self._batch_fish_result(result_store, f, batch))})
+                    self.reprocess_fish(fid)
+                if fids:
+                    self._insert_batch_check(round_id, batch["id"], result["fish_count"])
+                else:
+                    discard()
+                summary = {k: result[k] for k in ("fish_count", "healthy_count", "flagged_count", "fish", "reasons",
+                                                  "quality", "inference_ms")}
+                view = next((b for b in self._batches(round_id) if b["id"] == batch["id"]), None)
+                return {
+                    "detected_mode": "batch",
+                    "capture_id": batch["id"],
+                    "forced": cap["forced"],
+                    "inference_ms": cap["inference_ms"],
+                    "quality": cap["quality"],
+                    "reasons": cap["reasons"],
+                    "tips": [],
+                    "fish": None,
+                    "photo": None,
+                    "batch": {
+                        **summary, "id": batch["id"], "n": batch["n"],
+                        "system_count": view["system_count"] if view else result["fish_count"],
+                        "hand_count": view["hand_count"] if view else None,
+                        "note": view["note"] if view else None,
+                        "annotated_url": view["annotated_url"] if view else None,
+                        "raw_url": view["raw_url"] if view else None,
+                    },
+                    "round": self.get_round(round_id),
+                }
+            except Exception:
+                for fid in fids:
+                    self._drop_fish(fid)
+                discard()
+                raise
+            finally:
+                ann_tmp.unlink(missing_ok=True)
+
+    def _find_capture(self, round_id, capture_id):
+        """Locate an existing single or batch capture in `round_id` by its capture_id."""
+        cid = str(capture_id)
+        batch_rows = [(p, b) for p, b in self._batch_photo_rows(round_id) if str(b["id"]) == cid]
+        if batch_rows:
+            return {
+                "kind": "batch",
+                "fish_ids": [p["fish_id"] for p, _ in batch_rows],
+                "raw_path": batch_rows[0][0]["path"],
+                "ann_path": batch_rows[0][0]["annotated_path"],
+                "batch_n": batch_rows[0][1]["n"],
+            }
+        rows = self.db.all(
+            "SELECT p.*, f.id AS fid FROM photos p JOIN fish f ON f.id = p.fish_id "
+            "WHERE f.round_id = ? AND p.current = 1 AND p.side = 'A' ORDER BY p.id",
+            (round_id,),
+        )
+        for p in rows:
+            res = json.loads(p.get("result_json") or "{}")
+            cap = res.get("capture")
+            if cap and str(cap.get("id")) == cid:
+                has_b = bool(self.db.one(
+                    "SELECT 1 FROM photos WHERE fish_id = ? AND side = 'B' AND current = 1", (p["fid"],)
+                ))
+                return {
+                    "kind": "single",
+                    "fish_ids": [p["fid"]],
+                    "raw_path": p["path"],
+                    "ann_path": p["annotated_path"],
+                    "has_side_b": has_b,
+                }
+        return None
+
+    def reroute_capture(self, round_id, capture_id, target_mode):
+        """Re-run a stored capture photo as 'single' or 'batch' without asking the operator to re-pick the file."""
+        if target_mode not in ("single", "batch"):
+            raise Invalid("Mode must be single or batch.")
+        cid = str(capture_id)
+        if not BATCH_ID_RE.match(cid):
+            raise NotFound("Capture not found")
+
         with self._round_lock:
             r = self._round_row(round_id)
             if r["status"] != "draft":
                 raise Invalid("A completed round cannot be edited.")
-            rows = [(p, b) for p, b in self._batch_photo_rows(round_id) if b["id"] == str(batch_id)]
+            found = self._find_capture(round_id, cid)
+            if not found:
+                raise NotFound("Capture not found")
+            if found["kind"] == target_mode:
+                raise Invalid(f"This photo is already in {target_mode} mode.")
+            if found["kind"] == "single" and target_mode == "batch" and found.get("has_side_b"):
+                raise Conflict("Remove Side B first before switching to a group photo.")
+            raw_path = Path(found["raw_path"]).resolve()
+            round_root = (self.settings.uploads_dir / f"round_{round_id}").resolve()
+            if not raw_path.is_relative_to(round_root) or not raw_path.is_file():
+                raise NotFound("Stored photo file not found.")
+            gen = self._restore_gen
+            t = self.thresholds()
+            old_fish_ids = list(found["fish_ids"])
+            old_ann = found["ann_path"]
+            old_kind = found["kind"]
+
+        try:
+            img = quality.load(raw_path)
+        except Exception as exc:
+            raise Invalid("The stored photo could not be read.") from exc
+
+        pending = self.settings.data_dir / ".pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        stamp_ann = int(time.time() * 1000)
+        ann_tmp = pending / f"round{round_id}_reroute_{cid}_{threading.get_ident()}_annotated.jpg"
+        ann_dest = self._round_dir(round_id) / f"capture_{cid}_{target_mode}_{stamp_ann}_annotated.jpg"
+
+        try:
+            cap = pipeline.process_capture(img, t, self.segmenter, self.screener, ann_tmp,
+                                           seg_conf=t.batch_seg_conf, force_mode=target_mode)
+        except Exception:
+            ann_tmp.unlink(missing_ok=True)
+            raise
+
+        moved_ann = False
+        with self._round_lock:
+            try:
+                if self._restore_gen != gen:
+                    raise Invalid("A backup was restored while the photo was being re-processed.")
+                try:
+                    r_now = self._round_row(round_id)
+                except NotFound as exc:
+                    raise Invalid("The round was deleted while the photo was being re-processed.") from exc
+                if r_now["status"] != "draft":
+                    raise Invalid("A completed round cannot be edited.")
+                still = self._find_capture(round_id, cid)
+                if not still or still["kind"] != old_kind or sorted(still["fish_ids"]) != sorted(old_fish_ids):
+                    raise Conflict("This capture changed while it was being re-processed.")
+                if target_mode == "batch" and still.get("has_side_b"):
+                    raise Conflict("Remove Side B first before switching to a group photo.")
+
+                if cap["detected_mode"] == "none":
+                    raise Invalid("No tilapia found in this photo for group photo mode.")
+
+                if target_mode == "single":
+                    res = cap["single"]
+                    if res["annotated"] and ann_tmp.exists():
+                        ann_tmp.replace(ann_dest)
+                        moved_ann = True
+                    res_store = {**res, "annotated": moved_ann, "capture": {"id": cid, "mode": "single"}}
+                    with self.db.transaction():
+                        for fid in old_fish_ids:
+                            self._drop_fish(fid)
+                        if old_kind == "batch":
+                            self.db.run("DELETE FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, cid))
+                        code = self._next_fish_code(round_id)
+                        fid = self.db.insert("fish", {"round_id": round_id, "code": code,
+                                                      "source": "real", "status": health.UNSCREENED})
+                        pid = self.db.insert("photos", {
+                            "fish_id": fid, "side": "A", "path": str(raw_path),
+                            "annotated_path": str(ann_dest) if moved_ann else None,
+                            "ok": int(res["ok"]), "result_json": json.dumps(res_store),
+                        })
+                        fish_view = self.reprocess_fish(fid)
+                    if old_ann and Path(old_ann).resolve() != ann_dest.resolve():
+                        self._unlink_upload(old_ann, round_id)
+                    photo_view = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
+                    return {
+                        "detected_mode": "single",
+                        "capture_id": cid,
+                        "forced": True,
+                        "inference_ms": cap["inference_ms"],
+                        "quality": cap["quality"],
+                        "reasons": cap["reasons"],
+                        "tips": [],
+                        "fish": fish_view,
+                        "photo": photo_view,
+                        "batch": None,
+                        "round": self.get_round(round_id),
+                    }
+
+                # target_mode == "batch"
+                result = cap["batch"]
+                if result["annotated"] and result["fish"] and ann_tmp.exists():
+                    ann_tmp.replace(ann_dest)
+                    moved_ann = True
+                result_store = {**result, "annotated": moved_ann}
+                with self.db.transaction():
+                    for fid in old_fish_ids:
+                        self._drop_fish(fid)
+                    if old_kind == "batch":
+                        self.db.run("DELETE FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, cid))
+                    batch = {"id": cid, "n": max((b["n"] for b in self._batches(round_id)), default=0) + 1}
+                    for f in result["fish"]:
+                        fid = self.db.insert("fish", {"round_id": round_id, "code": f"B{batch['n']}-{f['index']:02d}",
+                                                      "source": "real", "status": health.UNSCREENED})
+                        self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw_path),
+                                                  "annotated_path": str(ann_dest) if moved_ann else None,
+                                                  "ok": 1,
+                                                  "result_json": json.dumps(self._batch_fish_result(result_store, f, batch))})
+                        self.reprocess_fish(fid)
+                    self._insert_batch_check(round_id, batch["id"], result["fish_count"])
+                if old_ann and Path(old_ann).resolve() != ann_dest.resolve():
+                    self._unlink_upload(old_ann, round_id)
+                summary = {k: result[k] for k in ("fish_count", "healthy_count", "flagged_count", "fish", "reasons",
+                                                  "quality", "inference_ms")}
+                view = next((b for b in self._batches(round_id) if b["id"] == batch["id"]), None)
+                return {
+                    "detected_mode": "batch",
+                    "capture_id": batch["id"],
+                    "forced": True,
+                    "inference_ms": cap["inference_ms"],
+                    "quality": cap["quality"],
+                    "reasons": cap["reasons"],
+                    "tips": [],
+                    "fish": None,
+                    "photo": None,
+                    "batch": {
+                        **summary, "id": batch["id"], "n": batch["n"],
+                        "system_count": view["system_count"] if view else result["fish_count"],
+                        "hand_count": view["hand_count"] if view else None,
+                        "note": view["note"] if view else None,
+                        "annotated_url": view["annotated_url"] if view else None,
+                        "raw_url": view["raw_url"] if view else None,
+                    },
+                    "round": self.get_round(round_id),
+                }
+            except Exception:
+                if moved_ann and self._restore_gen == gen:
+                    self._unlink_upload(ann_dest, round_id)
+                raise
+            finally:
+                ann_tmp.unlink(missing_ok=True)
+
+    def update_batch_check(self, round_id, batch_id, hand_count, note=_UNSET):
+        """Record or clear the operator's hand count on a group photo (allowed on draft and completed rounds)."""
+        bid = str(batch_id)
+        if not BATCH_ID_RE.match(bid):
+            raise NotFound("Batch photo not found")
+        if hand_count is not None:
+            if isinstance(hand_count, bool) or not isinstance(hand_count, int) or hand_count < 0 or hand_count > 10000:
+                raise Invalid("Hand count must be a whole number between 0 and 10,000.")
+        with self._round_lock:
+            self._round_row(round_id)
+            rows = [(p, b) for p, b in self._batch_photo_rows(round_id) if str(b["id"]) == bid]
+            if not rows:
+                raise NotFound("Batch photo not found")
+            existing = self.db.one("SELECT * FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, bid))
+            system_count = (
+                existing["system_count"]
+                if existing
+                else int(rows[0][1].get("fish_count") or len(rows))
+            )
+            next_note = (existing["note"] if existing else None) if note is _UNSET else note
+            now = time.time()
+            self.db.run(
+                "INSERT INTO batch_checks (round_id, batch_id, system_count, hand_count, note, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(round_id, batch_id) DO UPDATE SET hand_count = excluded.hand_count, "
+                "note = excluded.note, updated_at = excluded.updated_at",
+                (round_id, bid, system_count, hand_count, next_note, now),
+            )
+            chk = self.db.one("SELECT * FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, bid))
+            return {"batch_check": chk, "round": self.get_round(round_id)}
+
+    def delete_batch(self, round_id, batch_id):
+        bid = str(batch_id)
+        if not BATCH_ID_RE.match(bid):
+            raise NotFound("Batch photo not found")
+        with self._round_lock:
+            r = self._round_row(round_id)
+            if r["status"] != "draft":
+                raise Invalid("A completed round cannot be edited.")
+            rows = [(p, b) for p, b in self._batch_photo_rows(round_id) if str(b["id"]) == bid]
             if not rows:
                 raise NotFound("Batch photo not found")
             for p, _ in rows:
                 self._drop_fish(p["fish_id"])
+            self.db.run("DELETE FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, bid))
             self._unlink_upload(rows[0][0]["path"], round_id)
             self._unlink_upload(rows[0][0]["annotated_path"], round_id)
             return self.get_round(round_id)
@@ -649,6 +1141,59 @@ class Services:
                 "growth": harvest.growth_trend([(p["doc"], p["avg"]) for p in pts], self.thresholds()),
                 "points": pts}
 
+    def list_rounds(self, pond_id=None, status=None, limit=50, offset=0):
+        """Paginated list of sampling rounds across ponds, newest first."""
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        clauses = []
+        params = []
+        if pond_id is not None:
+            clauses.append("r.pond_id = ?")
+            params.append(int(pond_id))
+        if status is not None:
+            if status not in ("draft", "completed"):
+                raise Invalid("Status must be draft or completed.")
+            clauses.append("r.status = ?")
+            params.append(status)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        total = self.db.one(f"SELECT COUNT(*) n FROM rounds r{where}", tuple(params))["n"]
+        rows = self.db.all(
+            "SELECT r.id, r.pond_id, p.name AS pond_name, r.sampled_at, r.days_of_culture, r.status, "
+            "r.capture_mode, r.source, r.snapshot_json, r.completed_at, r.created_at "
+            f"FROM rounds r JOIN ponds p ON p.id = r.pond_id{where} "
+            "ORDER BY r.sampled_at DESC, r.id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
+        items = []
+        for r in rows:
+            rid = r["id"]
+            n_batches = len(self._batches(rid))
+            if r["status"] == "completed" and r.get("snapshot_json"):
+                snap = json.loads(r["snapshot_json"])
+                n_fish = snap["summary"]["n_fish"]
+                health_lbl = snap["health"]["status"]
+                readiness_lbl = snap["readiness"]["status"]
+            else:
+                n_fish = self.db.one("SELECT COUNT(*) n FROM fish WHERE round_id = ?", (rid,))["n"]
+                health_lbl = "In progress"
+                readiness_lbl = "In progress"
+            items.append({
+                "id": rid,
+                "pond_id": r["pond_id"],
+                "pond_name": r["pond_name"],
+                "sampled_at": r["sampled_at"],
+                "days_of_culture": r["days_of_culture"],
+                "status": r["status"],
+                "capture_mode": r["capture_mode"],
+                "source": r["source"],
+                "n_fish": n_fish,
+                "n_batches": n_batches,
+                "health": health_lbl,
+                "readiness": readiness_lbl,
+                "updated_at": r["completed_at"] or r["created_at"],
+            })
+        return {"items": items, "total": total}
+
     def dashboard(self):
         out = []
         for p in self.list_ponds():
@@ -657,9 +1202,17 @@ class Services:
             out.append({"pond": p, "latest": self._round_brief(latest) if latest else None,
                         "drafts": [r["id"] for r in rounds if r["status"] == "draft"],
                         "n_rounds": len(rounds)})
-        return {"ponds": out,
-                "screener": self.screener.info(), "weight_model": self.weight_model_info()["active"],
-                "thresholds_confirmed": bool(self.db.get_setting("thresholds_confirmed", False))}
+        draft_page = self.list_rounds(status="draft", limit=1, offset=0)
+        recent_page = self.list_rounds(limit=5, offset=0)
+        return {
+            "ponds": out,
+            "current_round": draft_page["items"][0] if draft_page["items"] else None,
+            "recent_rounds": recent_page["items"],
+            "screener": self.screener.info(),
+            "segmenter": self.segmenter_info(),
+            "weight_model": self.weight_model_info()["active"],
+            "thresholds_confirmed": bool(self.db.get_setting("thresholds_confirmed", False)),
+        }
 
     # ------------------------------------------------------------------ verified label
     def review_fish(self, fish_id, signs, note, user):
@@ -724,6 +1277,51 @@ class Services:
         return self.weight_model_info()
 
     # ------------------------------------------------------------------ evaluation
+    def batch_counting_eval(self, include_demo=True):
+        """Compare system group-photo fish counts against operator hand counts."""
+        src = "" if include_demo else " AND r.source = 'real'"
+        check_rows = self.db.all(
+            "SELECT bc.round_id, bc.batch_id, bc.system_count, bc.hand_count, bc.note, bc.updated_at, "
+            "p.name AS pond, r.sampled_at "
+            "FROM batch_checks bc JOIN rounds r ON r.id = bc.round_id JOIN ponds p ON p.id = r.pond_id "
+            "WHERE bc.hand_count IS NOT NULL" + src + " ORDER BY bc.updated_at DESC, bc.round_id DESC"
+        )
+        if not check_rows:
+            return {"n_batches": 0, "mae": None, "rmse": None, "exact_match_rate": None,
+                    "mean_bias": None, "rows": []}
+        # Look up batch display number `n` per (round_id, batch_id)
+        batch_n = {}
+        for rid in {r["round_id"] for r in check_rows}:
+            for _, b in self._batch_photo_rows(rid):
+                batch_n[(rid, str(b["id"]))] = b.get("n")
+        rows = []
+        diffs = []
+        for r in check_rows:
+            sys_c = int(r["system_count"])
+            hand_c = int(r["hand_count"])
+            diff = sys_c - hand_c
+            diffs.append(diff)
+            rows.append({
+                "round_id": r["round_id"],
+                "pond": r["pond"],
+                "sampled_at": r["sampled_at"],
+                "batch_id": r["batch_id"],
+                "n": batch_n.get((r["round_id"], str(r["batch_id"]))),
+                "system_count": sys_c,
+                "hand_count": hand_c,
+                "diff": diff,
+                "note": r["note"],
+            })
+        n = len(diffs)
+        return {
+            "n_batches": n,
+            "mae": round(sum(abs(d) for d in diffs) / n, 3),
+            "rmse": round(math.sqrt(sum(d * d for d in diffs) / n), 3),
+            "exact_match_rate": round(sum(1 for d in diffs if d == 0) / n, 4),
+            "mean_bias": round(sum(diffs) / n, 3),
+            "rows": rows,
+        }
+
     def evaluation(self, include_demo=True):
         src = "" if include_demo else " AND r.source = 'real'"
         rounds = self.db.all("SELECT r.* FROM rounds r WHERE r.status = 'completed'" + src)
@@ -750,6 +1348,7 @@ class Services:
                 per_round.setdefault(f["round_id"], []).append((f["est_weight_g"], f["scale_weight_g"]))
         avg_pairs = [(sum(a for a, _ in v) / len(v), sum(b for _, b in v) / len(v)) for v in per_round.values()]
         n_demo = sum(1 for r in rounds if r["source"] == "demo")
+        bench = self.benchmarks()
         return {
             "health": {**ev.agreement(hp, HEALTH_LABELS), "refer_recall": ev.refer_recall(hp)},
             "readiness": ev.agreement(rp, READY_LABELS),
@@ -757,25 +1356,43 @@ class Services:
                           "other_or_unscreened": sum(1 for s, t in screen_pairs
                                                      if s not in screen_labels or t not in screen_labels),
                           "fish_refer_recall": ev.refer_recall(refer_pairs)},
+            "batch_counting": self.batch_counting_eval(include_demo),
             "length_error": ev.error_stats([(f["length_cm"], f["ruler_length_cm"]) for f in fish]),
             "weight_error": ev.error_stats([(f["est_weight_g"], f["scale_weight_g"]) for f in fish]),
             "avg_weight_error": ev.error_stats(avg_pairs),
             "retakes": self.retake_stats(include_demo),
             "weight_model": self.weight_model_info(),
             "rounds_used": len(rounds), "demo_rounds": n_demo,
-            "benchmarks": self.benchmarks(),
+            "benchmarks": bench,
+            "deployed_models": bench.get("deployed_models", []),
         }
 
     def retake_stats(self, include_demo=True):
-        row = self.db.one("SELECT COUNT(*) total, SUM(CASE WHEN p.ok = 0 THEN 1 ELSE 0 END) failed FROM photos p "
-                          "JOIN fish f ON f.id = p.fish_id" + ("" if include_demo else " WHERE f.source = 'real'"))
-        total, failed = row["total"] or 0, row["failed"] or 0
+        """Count distinct uploaded raw photos and how many had image-quality issues (or legacy p.ok = 0)."""
+        rows = self.db.all(
+            "SELECT p.path, p.ok, p.result_json FROM photos p JOIN fish f ON f.id = p.fish_id"
+            + ("" if include_demo else " WHERE f.source = 'real'")
+        )
+        by_path = {}
+        for r in rows:
+            key = r["path"] or f"id:{id(r)}"
+            flagged = (r["ok"] == 0)
+            if not flagged and r.get("result_json"):
+                try:
+                    q = json.loads(r["result_json"]).get("quality")
+                    if isinstance(q, dict) and q.get("ok") is False:
+                        flagged = True
+                except (TypeError, ValueError):
+                    pass
+            by_path[key] = by_path.get(key, False) or flagged
+        total = len(by_path)
+        failed = sum(1 for v in by_path.values() if v)
         return {"total": total, "failed": failed, "rate": round(failed / total, 4) if total else None}
 
     def benchmarks(self):
         from .benchmarks import load_benchmarks
 
-        return load_benchmarks(self.settings.benchmarks_dir, self.screener.info())
+        return load_benchmarks(self.settings.benchmarks_dir, self.screener.info(), self.segmenter_info())
 
     # ------------------------------------------------------------------ export / backup
     def export_csv(self, kind, round_id=None):
@@ -784,8 +1401,8 @@ class Services:
             sql = (
                 "SELECT p.name pond, r.id round_id, r.sampled_at, r.days_of_culture, f.code, f.source, f.cls, "
                 "f.conf, f.status, f.length_cm, f.area_cm2, f.est_weight_g, f.k, f.scale_weight_g, "
-                "f.ruler_length_cm, f.tech_signs, f.tech_note, f.sides FROM fish f JOIN rounds r ON r.id = f.round_id "
-                "JOIN ponds p ON p.id = r.pond_id"
+                "f.ruler_length_cm, f.tech_signs, f.tech_note, f.sides, r.capture_mode, f.id _fid "
+                "FROM fish f JOIN rounds r ON r.id = f.round_id JOIN ponds p ON p.id = r.pond_id"
             )
             params = ()
             if round_id is not None:
@@ -794,13 +1411,50 @@ class Services:
                 sql += " WHERE r.id = ?"
                 params = (round_id,)
             sql += " ORDER BY r.sampled_at, f.id"
-            rows = self.db.all(sql, params)
+            raw_rows = self.db.all(sql, params)
+            # Enrich with batch metadata & batch_checks
+            checks = {
+                (c["round_id"], str(c["batch_id"])): c
+                for c in self.db.all("SELECT round_id, batch_id, system_count, hand_count FROM batch_checks")
+            }
+            batch_by_fish = {}
+            if raw_rows:
+                fids = [r["_fid"] for r in raw_rows]
+                marks = ",".join("?" for _ in fids)
+                for p in self.db.all(f"SELECT fish_id, result_json FROM photos WHERE current = 1 AND fish_id IN ({marks})",
+                                     tuple(fids)):
+                    b = json.loads(p.get("result_json") or "{}").get("batch")
+                    if b:
+                        batch_by_fish[p["fish_id"]] = b
+            rows = []
+            for r in raw_rows:
+                fid = r.pop("_fid")
+                b = batch_by_fish.get(fid)
+                bid = str(b["id"]) if b and b.get("id") is not None else None
+                chk = checks.get((r["round_id"], bid)) if bid else None
+                r["batch_id"] = bid
+                r["seg_conf"] = b.get("seg_conf") if b else None
+                r["batch_system_count"] = chk["system_count"] if chk else (b.get("fish_count") if b else None)
+                r["batch_hand_count"] = chk["hand_count"] if chk else None
+                rows.append({k: _csv_safe(v) for k, v in r.items()})
         elif kind == "rounds":
             rows = []
             for r in self.db.all("SELECT r.*, p.name pond FROM rounds r JOIN ponds p ON p.id = r.pond_id "
                                  "ORDER BY r.sampled_at"):
                 b = self._round_brief(r)
-                rows.append({"pond": r["pond"], **{k: v for k, v in b.items()}})
+                batches = self._batches(r["id"])
+                sys_tot = sum(x["system_count"] for x in batches if x.get("system_count") is not None) if batches else None
+                hand_vals = [x["hand_count"] for x in batches if x.get("hand_count") is not None]
+                hand_tot = sum(hand_vals) if hand_vals else None
+                row = {
+                    "pond": r["pond"],
+                    **{k: v for k, v in b.items()},
+                    "capture_mode": r["capture_mode"],
+                    "n_batches": len(batches),
+                    "batch_system_total": sys_tot,
+                    "batch_hand_total": hand_tot,
+                }
+                rows.append({k: _csv_safe(v) for k, v in row.items()})
         else:
             raise NotFound("Unknown export")
         if rows:

@@ -10,19 +10,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
   test.describe(`batch capture at ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport });
 
-    test('starts in single mode, creates a batch round, and handles a real photo upload', async ({ app }) => {
+    test('a legacy batch round handles a real photo upload', async ({ app }) => {
       test.setTimeout(90_000);
-      const start = app.getByRole('button', { name: 'Start round' });
-      await openRoute(app, '/sample', start);
-      const modes = app.getByRole('radiogroup', { name: 'Capture mode' });
-      await expect(modes.getByRole('radio', { name: 'Single fish' })).toBeChecked();
-      await modes.getByText('Batch photo', { exact: true }).click();
-      await expect(modes.getByRole('radio', { name: 'Batch photo' })).toBeChecked();
-      await app.locator('.pond-pick label').filter({ hasText: 'Pond 1' }).click();
-      await start.click();
-      await expect(app).toHaveURL(/\/rounds\/\d+$/);
-
+      const created = await apiJSON(app.request, 'post', '/rounds', { data: { pond_id: 1, capture_mode: 'batch' } });
       const capture = app.getByRole('region', { name: 'Batch capture' });
+      await openRoute(app, `/rounds/${created.id}`, capture);
       const input = capture.locator('input[type="file"]#batch-photo-input');
       await expect(capture.locator('label[for="batch-photo-input"]')).toHaveText('Take batch photo');
       const [response] = await Promise.all([

@@ -85,7 +85,7 @@ async function seedDraft() {
   const api = await request.newContext({ baseURL: demoURL });
   try {
     await loginDemo(api);
-    const { id } = await apiJSON(api, 'post', '/rounds', { data: { pond_id: 1 } });
+    const { id } = await apiJSON(api, 'post', '/rounds', { data: { pond_id: 1, capture_mode: 'single' } });
     const fish = await apiJSON(api, 'post', `/rounds/${id}/fish`, { data: {} });
     await apiJSON(api, 'post', `/fish/${fish.id}/photos/A`, {
       multipart: { file: { name: 'fish1-skin-erosion-sideA.jpg', mimeType: 'image/jpeg', buffer: await readFile(demoPhotos.A) } },
@@ -129,6 +129,8 @@ export default async function globalSetup() {
     process.env.TILAPIERS_E2E_BASELINE = await buildBaseline(temp);
     await startServer(temp, demoPort, true, servers, password);
     process.env.TILAPIERS_E2E_NON_DEMO = await startServer(temp, 0, false, servers, password);
+    // Sign-out revokes every session for the operator, including other workers' sessions on a shared server.
+    process.env.TILAPIERS_E2E_PROFILE = await startServer(join(temp, 'profile'), 0, false, servers, password);
     await seedDraft();
     return cleanup;
   } catch (error) {

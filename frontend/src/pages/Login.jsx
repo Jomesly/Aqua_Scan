@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, LogIn, Scale, ShieldCheck, Sprout } from 'lucide-react';
 import { FishMark, ThemeToggle } from '../components/Shell';
-import { Button, Field, Notice } from '../components/ui';
+import { Button, Field, Notice, PasswordInput } from '../components/ui';
 import { useAuth } from '../lib/auth';
 
 export default function Login() {
@@ -10,6 +10,7 @@ export default function Login() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [form, setForm] = useState({ username: '', password: '' });
+  const [fieldErrors, setFieldErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const next = params.get('next') || '/';
@@ -18,6 +19,16 @@ export default function Login() {
 
   const submit = async (e) => {
     e.preventDefault();
+    const errs = {};
+    if (!form.username.trim()) errs.username = 'Enter your username.';
+    if (!form.password) errs.password = 'Enter your password.';
+    if (Object.keys(errs).length) {
+      setFieldErrors(errs);
+      setError(null);
+      document.getElementById(errs.username ? 'username' : 'password')?.focus();
+      return;
+    }
+    setFieldErrors({});
     setBusy(true);
     setError(null);
     try {
@@ -38,14 +49,14 @@ export default function Login() {
           <span>Tilapiers</span>
         </div>
         <div className="login-panel-copy">
-          <h2>Fish health, weight and harvest readiness for outdoor Nile tilapia ponds.</h2>
+          <h2>Health monitoring and batch identification for Nile tilapia ponds.</h2>
           <ul>
-            <li><ShieldCheck size={18} aria-hidden="true" />Flags visible skin defects on each sampled fish: skin erosion and red sores</li>
-            <li><Scale size={18} aria-hidden="true" />Tracks weight and condition from your scale and ruler</li>
-            <li><Sprout size={18} aria-hidden="true" />Tracks growth toward harvest size, round by round</li>
+            <li><ShieldCheck size={18} aria-hidden="true" />YOLO11s-seg outlines &amp; counts group photos; YOLOv8s screens skin defects on Side A &amp; B</li>
+            <li><Scale size={18} aria-hidden="true" />Flags visible skin defects and tracks weight, condition K, and hand-count checks</li>
+            <li><Sprout size={18} aria-hidden="true" />Tracks growth and harvest readiness across ponds, round by round</li>
           </ul>
         </div>
-        <p className="login-panel-foot">College of Computer Studies · Technological Institute of the Philippines, in cooperation with BFAR</p>
+        <p className="login-panel-foot">CS 401 – Thesis 2 · College of Computer Studies, Technological Institute of the Philippines, with BFAR</p>
       </aside>
       <main className="login-main">
         <Link to="/welcome" className="back-link login-back"><ArrowLeft size={16} aria-hidden="true" />Product overview</Link>
@@ -60,13 +71,21 @@ export default function Login() {
             <p className="muted login-lede">Sign in with your operator account.</p>
           </div>
           <form onSubmit={submit} className="stack" noValidate>
-            <Field label="Username" htmlFor="username">
+            <Field label="Username" htmlFor="username" error={fieldErrors.username}>
               <input id="username" className="input" autoComplete="username" autoCapitalize="none" required
-                value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                value={form.username}
+                onChange={(e) => {
+                  setForm({ ...form, username: e.target.value });
+                  if (fieldErrors.username) setFieldErrors((f) => ({ ...f, username: null }));
+                }} />
             </Field>
-            <Field label="Password" htmlFor="password">
-              <input id="password" className="input" type="password" autoComplete="current-password" required
-                value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <Field label="Password" htmlFor="password" error={fieldErrors.password}>
+              <PasswordInput id="password" autoComplete="current-password" required
+                value={form.password}
+                onChange={(e) => {
+                  setForm({ ...form, password: e.target.value });
+                  if (fieldErrors.password) setFieldErrors((f) => ({ ...f, password: null }));
+                }} />
             </Field>
             {error && <Notice kind="error">{error}</Notice>}
             <Button type="submit" className="primary block" busy={busy} icon={LogIn}>Log in</Button>
@@ -77,7 +96,7 @@ export default function Login() {
               <div className="row wrap">
                 {system.demo_accounts.map((a) => (
                   <button key={a.username} type="button" className="btn sm"
-                    onClick={() => setForm({ username: a.username, password: a.password })}>
+                    onClick={() => { setForm({ username: a.username, password: a.password }); setFieldErrors({}); setError(null); }}>
                     Operator
                   </button>
                 ))}
@@ -85,7 +104,7 @@ export default function Login() {
             </div>
           )}
         </div>
-        <p className="subtle login-foot">College of Computer Studies · Technological Institute of the Philippines, in cooperation with BFAR</p>
+        <p className="subtle login-foot">CS 401 – Thesis 2 · College of Computer Studies, Technological Institute of the Philippines, with BFAR</p>
       </main>
     </div>
   );

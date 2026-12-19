@@ -1,4 +1,4 @@
-"""Detector benchmarks shown on the Evaluation page.
+"""Detector benchmarks and deployed model provenance shown on the Evaluation page.
 
 ``PAPER_TABLE_10`` and ``PAPER_TABLE_11`` are copied from the study (Chapter 3,
 Design Trade-offs): one run per model, 100 epochs, 640 px, batch 16, seed 0, Colab
@@ -38,6 +38,14 @@ PAPER_TABLE_11 = {
     ],
 }
 
+DATASET_PROVENANCE = {
+    "single_fish_photos": 1523,
+    "group_fish_photos": 2786,
+    "labeling_qa": "Polygon outline labeling and multi-pass QA across single-fish and group Nile tilapia photographs.",
+    "note": "Dataset totals reported by the CS 401 – Thesis 2 team. Segmentation accuracy is measured empirically "
+            "against operator hand counts or via backend/scripts/eval_unseen.py (never fabricated).",
+}
+
 IMAGES = ["confusion_matrix_normalized.png", "BoxPR_curve.png", "BoxF1_curve.png", "results.png",
           "val_batch0_pred.jpg"]
 
@@ -59,10 +67,47 @@ def _training_curve(path):
     return out
 
 
-def load_benchmarks(directory, screener_info):
+def _model_size_mb(path_str):
+    if not path_str:
+        return None
+    p = Path(path_str)
+    return round(p.stat().st_size / (1024 * 1024), 1) if p.is_file() else None
+
+
+def load_benchmarks(directory, screener_info, segmenter_info=None):
     d = Path(directory)
     curve = _training_curve(d / "results.csv")
     best = max(curve, key=lambda r: r["map50_95"] * 0.9 + r["map50"] * 0.1) if curve else None
-    return {"table10": PAPER_TABLE_10, "table11": PAPER_TABLE_11, "curve": curve, "best_epoch": best,
-            "final_epoch": curve[-1] if curve else None,
-            "images": [n for n in IMAGES if (d / n).exists()], "deployed": screener_info}
+    deployed_models = [
+        {
+            "role": "Health screening",
+            "architecture": "YOLOv8s (detect)",
+            "name": screener_info.get("name"),
+            "available": bool(screener_info.get("available")),
+            "error": screener_info.get("error"),
+            "classes": screener_info.get("classes") or [],
+            "size_mb": _model_size_mb(screener_info.get("path")),
+            "dataset": f"{DATASET_PROVENANCE['single_fish_photos']:,} single-fish photos",
+        },
+        {
+            "role": "Batch identification & counting",
+            "architecture": "YOLO11s-seg (instance segmentation)",
+            "name": (segmenter_info or {}).get("name") or "yolo11s_batch_seg",
+            "available": bool((segmenter_info or {}).get("available")),
+            "error": (segmenter_info or {}).get("error"),
+            "classes": ["tilapia"],
+            "size_mb": _model_size_mb((segmenter_info or {}).get("path")),
+            "dataset": f"{DATASET_PROVENANCE['group_fish_photos']:,} group photos (outline labeling & QA)",
+        },
+    ]
+    return {
+        "table10": PAPER_TABLE_10,
+        "table11": PAPER_TABLE_11,
+        "curve": curve,
+        "best_epoch": best,
+        "final_epoch": curve[-1] if curve else None,
+        "images": [n for n in IMAGES if (d / n).exists()],
+        "deployed": screener_info,
+        "deployed_models": deployed_models,
+        "dataset": DATASET_PROVENANCE,
+    }

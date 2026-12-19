@@ -72,6 +72,10 @@ def test_anonymous_gets_401(app_client):
 
 
 @pytest.mark.parametrize(("method", "path", "kwargs"), [
+    ("GET", "/api/rounds", {}),
+    ("POST", "/api/rounds/1/capture", {"files": {"file": ("a.jpg", b"photo", "image/jpeg")}}),
+    ("POST", "/api/rounds/1/capture/123/reroute", {"json": {"mode": "batch"}}),
+    ("PATCH", "/api/rounds/1/batches/123", {"json": {"hand_count": 2}}),
     ("PUT", "/api/thresholds", {"json": {"values": {"target_weight_g": 350}}}),
     ("POST", "/api/restore", {"files": {"file": ("b.zip", b"backup", "application/zip")}}),
     ("PUT", "/api/content/faqs", {"json": {"title": "FAQ", "body_md": "Updated FAQ"}}),
@@ -636,6 +640,7 @@ def test_restore_final_database_copy_failure_preserves_live_uploads(
 @pytest.mark.parametrize(("path", "content_type", "limit_mib"), [
     ("/api/fish/1/photos/A", "multipart/form-data", 21),
     ("/api/rounds/1/batch-photo", "multipart/form-data", 21),
+    ("/api/rounds/1/capture", "multipart/form-data", 21),
     ("/api/restore", "multipart/form-data", 2049),
     ("/api/ponds", "application/json", 5),
 ])
@@ -652,7 +657,8 @@ def test_declared_oversize_rejected_before_body_parsing(app_client, path, conten
     assert response.json() == {"detail": "Upload is too large."}
 
 
-def test_chunked_oversize_multipart_stops_reading_and_returns_413(app_client):
+@pytest.mark.parametrize("path", ["/api/fish/1/photos/A", "/api/rounds/1/capture"])
+def test_chunked_oversize_multipart_stops_reading_and_returns_413(app_client, path):
     async def body():
         yield (b'--chunk-boundary\r\nContent-Disposition: form-data; name="file"; filename="large.jpg"\r\n'
                b'Content-Type: image/jpeg\r\n\r\n')
@@ -664,7 +670,7 @@ def test_chunked_oversize_multipart_stops_reading_and_returns_413(app_client):
     async def upload():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_client.app),
                                      base_url="http://testserver") as client:
-            return await client.post("/api/fish/1/photos/A", content=body(), headers={
+            return await client.post(path, content=body(), headers={
                 "Content-Type": "multipart/form-data; boundary=chunk-boundary",
             })
 

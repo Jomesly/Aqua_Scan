@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Download, Scale, Stethoscope, Target } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Cpu, Download, Hash, Scale, Stethoscope, Target } from 'lucide-react';
 import { Card, Disclosure, LoadError, Loading, Notice, Stat } from '../components/ui';
 import { ApiImage, ApiLink } from '../components/ApiMedia';
 import { LineChart } from '../components/charts';
 import { useResource } from '../lib/api';
-import { fmtNum, fmtPct } from '../lib/format';
+import { fmtDate, fmtNum, fmtPct } from '../lib/format';
 
 /** A sideways-scrolling table region with a visible hint; the label column stays pinned. */
 function ScrollTable({ label, children }) {
@@ -96,6 +97,83 @@ function WeightModelTable({ fit }) {
   );
 }
 
+function BatchCountingCard({ bc }) {
+  const n = bc?.n_batches || 0;
+  return (
+    <Card
+      title="Group Photo Counting vs. Hand Count"
+      icon={Hash}
+      hint={n ? `${n} group ${n === 1 ? 'photo' : 'photos'} verified against an operator hand count.` : 'Enter a hand count on any group photo (draft or completed) to measure counting accuracy.'}
+    >
+      {n === 0 ? (
+        <p className="muted small">No hand counts recorded yet.</p>
+      ) : (
+        <div className="stack">
+          <div className="stats four">
+            <Stat label="MAE" value={fmtNum(bc.mae, 2)} unit="fish" />
+            <Stat label="RMSE" value={fmtNum(bc.rmse, 2)} unit="fish" />
+            <Stat label="Exact match" value={fmtPct(bc.exact_match_rate, 1)} />
+            <Stat label="Mean bias" value={bc.mean_bias > 0 ? `+${fmtNum(bc.mean_bias, 2)}` : fmtNum(bc.mean_bias, 2)} unit="fish" title="System count minus hand count" />
+          </div>
+          <div className="table-wrap" role="region" aria-label="Group photo hand count checks" tabIndex={0}>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Round</th>
+                  <th>Pond</th>
+                  <th className="num">Photo</th>
+                  <th className="num">System</th>
+                  <th className="num">Hand</th>
+                  <th className="num">Diff</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bc.rows.map((r) => (
+                  <tr key={`${r.round_id}-${r.batch_id}`}>
+                    <td><Link to={`/rounds/${r.round_id}`}>{fmtDate(r.sampled_at)}</Link></td>
+                    <td>{r.pond}</td>
+                    <td className="num">{r.n ? `#${r.n}` : r.batch_id}</td>
+                    <td className="num">{r.system_count}</td>
+                    <td className="num">{r.hand_count}</td>
+                    <td className="num">{r.diff > 0 ? `+${r.diff}` : r.diff}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function DeployedModelsCard({ models, dataset }) {
+  if (!models?.length) return null;
+  return (
+    <Card
+      title="Deployed models & dataset provenance"
+      icon={Cpu}
+      hint={dataset ? `${dataset.single_fish_photos.toLocaleString()} single-fish photos · ${dataset.group_fish_photos.toLocaleString()} group photos` : undefined}
+    >
+      <div className="grid-2 model-grid">
+        {models.map((m) => (
+          <div key={m.role} className="model-item">
+            <div className="row-between wrap gap-s">
+              <strong>{m.role}</strong>
+              <span className={`tag ${m.available ? 'good' : 'warn'}`}>{m.available ? 'Loaded' : 'Unavailable'}</span>
+            </div>
+            <p className="small"><code>{m.name}</code> · {m.architecture}{m.size_mb != null ? ` · ${m.size_mb} MB` : ''}</p>
+            <p className="xs muted">Classes: {m.classes?.join(', ') || '—'}</p>
+            <p className="xs muted">Dataset: {m.dataset}</p>
+            {m.error && <p className="xs tone-critical">{m.error}</p>}
+          </div>
+        ))}
+      </div>
+      {dataset?.note && <p className="subtle" style={{ marginTop: 10 }}>{dataset.labeling_qa} {dataset.note}</p>}
+    </Card>
+  );
+}
+
 export default function Evaluation() {
   const [demo, setDemo] = useState(true);
   const { data, error, loading, reload } = useResource(`/api/evaluation?include_demo=${demo}`, { deps: [demo] });
@@ -125,6 +203,8 @@ export default function Evaluation() {
           <ApiLink className="btn" href="/api/export/rounds.csv" download="tilapiers-rounds.csv"><Download size={18} aria-hidden="true" />Rounds CSV</ApiLink>
         </div>
       </div>
+
+      <BatchCountingCard bc={data.batch_counting} />
 
       <Card title="Screening vs your checks" icon={Stethoscope} hint={`${data.screening.n_reviewed} fish checked. Only checked fish count. Record optional checks for a sample of Normal fish as well as flagged fish on each round's page to measure missed defects.`}>
         <div className="stats three">
@@ -163,13 +243,15 @@ export default function Evaluation() {
         </Card>
       )}
 
-      <Card title="Image-quality retake rate" hint="Share of uploaded photographs that failed the check and had to be retaken">
+      <Card title="Image-quality retake rate" hint="Share of distinct uploaded photographs flagged for blur, lighting, or glare quality notes">
         <div className="stats three">
-          <Stat label="Retake rate" value={fmtPct(data.retakes.rate, 1)} />
-          <Stat label="Failed" value={data.retakes.failed} />
+          <Stat label="Quality-flag rate" value={fmtPct(data.retakes.rate, 1)} />
+          <Stat label="Flagged" value={data.retakes.failed} />
           <Stat label="Uploaded" value={data.retakes.total} />
         </div>
       </Card>
+
+      <DeployedModelsCard models={data.deployed_models || b?.deployed_models} dataset={b?.dataset} />
 
       <Disclosure summary="Weight model fit (paper Table 12)">
         <WeightModelTable fit={data.weight_model.last_fit} />

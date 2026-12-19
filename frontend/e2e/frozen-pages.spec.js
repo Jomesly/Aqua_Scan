@@ -69,6 +69,16 @@ async function captureStructure(page, path, theme) {
   });
 }
 
+function normalize([tag, classes, children]) {
+  // Password visibility adds only a field wrapper and its toggle to the frozen login tree.
+  return [tag, classes, children.flatMap((child) => {
+    if (child[0] === 'button' && child[1] === 'pw-toggle') return [];
+    const normalized = normalize(child);
+    if (child[0] === 'div' && child[1] === 'pw-field') return normalized[2];
+    return [normalized];
+  })];
+}
+
 for (const { viewport, theme } of displayMatrix) {
   test.describe(`${viewport.width}x${viewport.height} ${theme}`, () => {
     test.use({ viewport, colorScheme: theme });
@@ -86,7 +96,7 @@ for (const { viewport, theme } of displayMatrix) {
           const [baseline, current] = await Promise.all([
             captureStructure(baselinePage, path, theme), captureStructure(page, path, theme),
           ]);
-          expect(current).toEqual(baseline);
+          expect(normalize(current)).toEqual(baseline);
         } finally {
           await baselineContext.close();
         }

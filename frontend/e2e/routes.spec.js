@@ -7,8 +7,8 @@ const routes = [
   { label: 'Home', path: () => '/', ready: (page) => page.getByRole('link', { name: 'Start scan', exact: true }) },
   { label: 'Ponds', path: () => '/ponds', ready: (page) => page.getByRole('heading', { name: 'Your ponds' }) },
   { label: 'Pond', path: () => '/ponds/1', ready: (page) => page.getByRole('link', { name: 'Start scan for this pond' }) },
-  { label: 'New round (single)', path: () => '/sample', mode: 'Single fish', ready: (page) => page.getByRole('button', { name: 'Start round' }) },
-  { label: 'New round (batch)', path: () => '/sample', mode: 'Batch photo', ready: (page) => page.getByRole('button', { name: 'Start round' }) },
+  { label: 'New round', path: () => '/sample', ready: (page) => page.getByRole('button', { name: 'Start round' }) },
+  { label: 'History', path: () => '/history', ready: (page) => page.getByRole('heading', { name: 'Sampling rounds' }) },
   { label: 'Round (single)', path: () => process.env.TILAPIERS_E2E_DRAFT, ready: (page) => page.getByRole('heading', { name: 'Fish F01' }) },
   { label: 'Round (batch)', path: () => process.env.TILAPIERS_E2E_BATCH_DRAFT, ready: (page) => page.getByRole('region', { name: 'Batch capture' }) },
   { label: 'Round (completed)', path: () => process.env.TILAPIERS_E2E_COMPLETED, ready: (page) => page.getByRole('region', { name: 'Round result' }) },
@@ -26,11 +26,7 @@ for (const { viewport, theme } of displayMatrix) {
         await setTheme(page.context(), theme);
         await openRoute(page, route.path(), route.ready(page));
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-        if (route.mode) {
-          const group = page.getByRole('radiogroup', { name: 'Capture mode' });
-          if (route.mode === 'Batch photo') await group.getByText(route.mode, { exact: true }).click();
-          await expect(group.getByRole('radio', { name: route.mode })).toBeChecked();
-        }
+        if (route.label === 'History') await expect(page.locator('main a[href^="/rounds/"]').first()).toBeVisible();
         const { scrollWidth, clientWidth } = await page.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth,
         }));

@@ -11,16 +11,27 @@ from datetime import date, timedelta
 
 from .rules import health
 
-FAQS = """## Setting up the sampling station
-1. Fix the phone on a stand, or hold it steady, so it points straight down at the fish.
-2. Lay each sampled fish on a plain, matte surface in good, even light.
-3. Keep the facility scale and a ruler next to the station.
+FAQS = """## How Smart Capture (auto-detect) works
+- Start a sampling round and take or choose a photo — you do not need to pick single-fish or group mode upfront.
+- **1 fish detected**: Tilapiers screens the fish for visible skin defects (skin erosion, red sores) and prompts you to add **Side B (the other side)** so both sides are checked together.
+- **2 or more fish detected**: Tilapiers outlines and numbers every tilapia (`#1`, `#2`, …), counts the batch, screens each fish individually, and lets you record an optional **Hand count** to compare against the system count.
+- **No fish detected**: nothing is saved; the app shows photo quality tips and lets you retake or treat the photo as one fish anyway.
+- If an edge-case photo is ever routed the wrong way, tap **Switch to group photo** or **Switch to single fish** under the result to re-run the same photo without picking it again.
 
-## Taking the photographs
-- Photograph **both sides** of every sampled fish: Side A and Side B.
-- Fill most of the frame with the fish, **including the tail fin**.
-- Avoid deep shade, direct glare and motion blur. If a photo has a quality problem, the app notes it under the result; retake it while the fish is still out.
-- After the photos, weigh the fish on the facility scale and measure its total length with the ruler, then enter both values. Weight, length and the condition factor K come only from these values.
+## Setting up the sampling station
+1. Fix the phone on a stand, or hold it steady, so it points straight down at the fish.
+2. Lay each sampled fish (or group of fish) on a plain, matte surface in good, even light.
+3. Keep the facility scale and a ruler next to the station for manual weight and length entries.
+
+## Taking clear photographs
+- For single-fish health checks, photograph **both sides** (Side A and Side B) and fill most of the frame with the fish, **including the tail fin**.
+- For group photos, spread the fish out side by side on a plain surface so outlines stay clear and separate.
+- Avoid deep shade, direct glare and motion blur. If a photo has a quality issue, Tilapiers notes it under the result and tracks it in the image-quality retake rate so you can retake while the fish is still out.
+- Weight, length and the condition factor K come from the manual scale weight and ruler length you enter.
+
+## Comparing group counts with a hand count
+- Every group photo has an inline **Hand count** field (editable during the draft round or after the round is completed).
+- Tilapiers shows the live difference (`System: N · Hand: M · Diff: ±k`) and aggregates MAE, RMSE, exact-match rate, and mean bias under **Results & accuracy**.
 
 ## Reading the Health status
 - **Normal**: no visible defect was flagged and the condition factor is in range.
@@ -43,36 +54,43 @@ FAQS = """## Setting up the sampling station
 - **Demo data**: example records created for presentations. They are never mixed into real results unless you choose to.
 """
 
-ABOUT = """**Tilapiers** is a smart, web-based hybrid framework of YOLO detectors, regression models and rule-based logic. It supports health monitoring, weight tracking and harvest readiness assessment in outdoor Nile tilapia (*Oreochromis niloticus*) ponds.
+ABOUT = """**TILAPIERS: A Hybrid YOLOv11 Web-Based Framework for Health Monitoring and Batch Identification of Nile Tilapia**
 
-It turns the caretaker's routine inspection into a standardized, recorded process. The only equipment it needs is a smartphone and the facility's scale and ruler. No sensors are installed at the ponds.
+Tilapiers is a web-based hybrid framework combining YOLO instance segmentation and defect detection, regression models, and rule-based aquaculture logic. It supports health monitoring, batch fish counting, weight tracking, and harvest readiness assessment in outdoor Nile tilapia (*Oreochromis niloticus*) ponds.
+
+It turns the caretaker's routine inspection into a standardized, recorded process using only a smartphone browser and the facility's scale and ruler. No pond sensors or printed calibration boards are required.
 
 ### Modules
-- **Fish Health Monitoring**: flags visible skin defects on each sampled fish (skin erosion, red sores) and gives the fish and the pond a status: Normal, Watch or Needs action.
-- **Fish Weight Tracking**: records each fish's scale weight and ruler length, computes the condition factor K, and gives the sample's average weight and the pond's biomass.
-- **Harvest Readiness Assessment**: combines size, uniformity, growth, condition and days of culture into Not Ready, Approaching or Ready, with health as a clearance check.
+- **Smart Auto-Detect Capture**: automatically detects whether a photo shows one fish (screening both Side A and Side B) or a group of fish (outlining, numbering, counting, and screening each tilapia).
+- **Batch Identification & Fish Counting**: uses YOLO11s-seg instance segmentation with overlap deduplication and hand-count verification to count and screen multiple fish in one photo.
+- **Fish Health Monitoring**: uses YOLOv8s defect screening to flag visible skin defects (skin erosion, red sores) and assigns Normal, Watch, or Needs action to each fish and pond.
+- **Weight Tracking & Harvest Readiness**: records scale weight and ruler length, computes condition factor K, biomass, growth trends, and evaluates five readiness criteria with health clearance.
 
-### Researchers
+### Study & Researchers
 John Lawrence S. Castillo · Nick Jamesly M. Figuracion · Ferdinand T. Masi Jr. · Julian J. Urbano
 College of Computer Studies, Technological Institute of the Philippines, Quezon City
-CS 307 Thesis · Adviser: Ms. Janice Capule · in cooperation with BFAR
+**CS 401 – Thesis 2** · Section **CS42S1** · Adviser: **Ms. Monaliza C. Gregorio** · Instructor: **Ms. Janice A. Capule** · in cooperation with BFAR
 
 *Tilapiers supports, and does not replace, the decisions of the caretaker.*
 """
 
-# SHA-256 of the FAQ/About copy seeded by earlier versions (sampling board, "Refer to technician"). A stored
-# page that matches exactly was never edited and is replaced with the current copy; an edited page keeps its
-# text (the database migration only swaps the old status label).
+# SHA-256 of the FAQ/About copy seeded by earlier versions. A stored page that matches an unedited legacy
+# hash is automatically upgraded to the current copy; any page edited by the operator keeps its text.
 LEGACY_SEED_SHA256 = {
-    "457d13d65e415b5036c15a88b27d9dcff403a00108888c3021db1be389ce9ce5",  # FAQs as seeded by the web app (e0ed8d8)
+    "457d13d65e415b5036c15a88b27d9dcff403a00108888c3021db1be389ce9ce5",  # FAQs as seeded by e0ed8d8
     "b7178177894b46995292d55b7ff3a54b656fb81c6a735bb04ebdd6e0a6692fc1",  # FAQs, single-operator interim copy
-    "6416e55f36532aae3aa18e47d53146c10f33dd3966172ca9add666a8688e0988",  # About
+    "6416e55f36532aae3aa18e47d53146c10f33dd3966172ca9add666a8688e0988",  # About as seeded by e0ed8d8
+    "a07aec8b035b50d081259382ae15e86f90ca69549d9d7aa96b4e4a758515352c",  # FAQs as seeded by 64fa77c
+    "e4811e33538b4aa01943e3168f31988b647585ebb18ea022b1e9901f6dd9a3c0",  # About as seeded by 64fa77c
 }
 
 
 def _is_legacy_seed(body):
-    # The label migration (db.migrate_legacy) runs first and swaps the status label inside stored pages; undo it.
-    original = (body or "").replace(health.REFER, health.LEGACY_REFER)
+    raw = body or ""
+    if hashlib.sha256(raw.encode("utf-8")).hexdigest() in LEGACY_SEED_SHA256:
+        return True
+    # Older label migrations (db.migrate_legacy) swap "Refer to technician" -> "Needs action" before seed runs.
+    original = raw.replace(health.REFER, health.LEGACY_REFER)
     return hashlib.sha256(original.encode("utf-8")).hexdigest() in LEGACY_SEED_SHA256
 
 
