@@ -2,23 +2,34 @@ import { expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { apiJSON, expectAccessible, openRoute, test } from './fixtures.js';
 
-// The web demo set documents single-fish photos. Test the real upload contract
-// with one of those photos without assuming how many instances the model finds.
+// Exercise the real upload with a photo the batch segmenter can identify.
 const batchPhoto = fileURLToPath(new URL('../../docs/demo-photos/fish5-no-defect-sideA.jpg', import.meta.url));
+
+async function expectCountingView(app) {
+  await expect(app.getByRole('main').getByText(/not screened|needs action|\b0 healthy\b|\b0 flagged\b/i)).toHaveCount(0);
+}
+
+async function expectNumberedTilapia(section, confidence) {
+  const firstFish = section.getByRole('listitem').first();
+  await expect(firstFish.getByText('#1', { exact: true })).toBeVisible();
+  await expect(firstFish.getByText('Tilapia', { exact: false })).toBeVisible();
+  await expect(firstFish.getByText(`${Math.round(confidence * 100)}%`, { exact: true })).toBeVisible();
+}
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
   test.describe(`batch capture at ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport });
 
-    test('starts in single mode, creates a batch round, and handles a real photo upload', async ({ app }) => {
+    test('uploads a real photo, counts tilapia, and completes a count-only round', async ({ app }) => {
       test.setTimeout(90_000);
+      const pond = await apiJSON(app.request, 'post', '/ponds', { data: { name: `Batch count ${viewport.width}` } });
       const start = app.getByRole('button', { name: 'Start round' });
-      await openRoute(app, '/sample', start);
+      await openRoute(app, `/sample?pond=${pond.id}`, start);
       const modes = app.getByRole('radiogroup', { name: 'Capture mode' });
       await expect(modes.getByRole('radio', { name: 'Single fish' })).toBeChecked();
       await modes.getByText('Batch photo', { exact: true }).click();
       await expect(modes.getByRole('radio', { name: 'Batch photo' })).toBeChecked();
-      await app.locator('.pond-pick label').filter({ hasText: 'Pond 1' }).click();
+      await expect(app.getByText(/Tilapia identification and counting from one photo/i)).toBeVisible();
       await start.click();
       await expect(app).toHaveURL(/\/rounds\/\d+$/);
 
@@ -34,47 +45,74 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       expect(round.capture_mode).toBe('batch');
       expect(batch).toEqual(expect.objectContaining({
         id: expect.any(String), n: 1, fish_count: expect.any(Number),
-        healthy_count: expect.any(Number), flagged_count: expect.any(Number),
         fish: expect.any(Array), reasons: expect.any(Array),
       }));
-      expect(batch.fish_count).toBeGreaterThanOrEqual(0);
+      expect(batch).not.toHaveProperty('healthy_count');
+      expect(batch).not.toHaveProperty('flagged_count');
+      expect(batch.fish_count).toBeGreaterThan(0);
       expect(batch.fish).toHaveLength(batch.fish_count);
-      expect(batch.healthy_count + batch.flagged_count).toBeLessThanOrEqual(batch.fish_count);
       expect(round.fish).toHaveLength(batch.fish_count);
-      if (batch.fish_count) {
-        const image = capture.getByRole('img', { name: /Batch photo 1/ });
-        await expect(capture.locator('.batch-answer')).toContainText(`${batch.fish_count} fish counted`);
-        await expect(image).toHaveAttribute('src', batch.annotated_url);
-        await image.scrollIntoViewIfNeeded();
-        await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
-        await expect(capture.locator('ol.batch-fish li')).toHaveCount(batch.fish_count);
-      } else {
-        expect(batch.annotated_url).toBeNull();
-        await expect(capture.getByText(/No (?:tilapia|fish)/i)).toBeVisible();
-      }
+      expect(batch.fish[0]).toMatchObject({ cls: 'Tilapia', status: 'Counted', conf: batch.fish[0].seg_conf });
+
+      const answer = `${batch.fish_count} tilapia counted`;
+      const image = capture.getByRole('img', { name: `Batch photo 1: ${answer}` });
+      await expect(capture.getByText(answer, { exact: true })).toBeVisible();
+      await expect(image).toHaveAttribute('src', batch.annotated_url);
+      await image.scrollIntoViewIfNeeded();
+      await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
+      await expect(capture.getByRole('listitem')).toHaveCount(batch.fish_count);
+      await expectNumberedTilapia(capture, batch.fish[0].seg_conf);
+      await expectCountingView(app);
       await expectAccessible(app);
+
+      app.once('dialog', (dialog) => dialog.accept());
+      await app.getByRole('button', { name: /^Finish/ }).click();
+      const completed = app.getByRole('region', { name: 'Batch photos' });
+      await expect(completed.getByText(answer, { exact: true }).first()).toBeVisible();
+      await expectNumberedTilapia(completed, batch.fish[0].seg_conf);
+      await expect(completed.getByRole('button', { name: /Delete batch/ })).toHaveCount(0);
+      await expectCountingView(app);
+      await expectAccessible(app);
+
+      await openRoute(app, `/ponds/${pond.id}`, app.getByRole('heading', { name: pond.name, exact: true }));
+      await expect(app.getByText('Health: Count only', { exact: true }).first()).toBeVisible();
+      await expect(app.getByText(answer, { exact: true })).toBeVisible();
+      await expectCountingView(app);
     });
   });
 }
 
-test('the completed desktop round table labels a fish from a batch photo', async ({ app }) => {
+test('completed legacy batches show the raw photo and segmenter confidence', async ({ app }) => {
   await app.setViewportSize({ width: 1280, height: 800 });
   const path = process.env.TILAPIERS_E2E_COMPLETED;
   const round = await apiJSON(app.request, 'get', path);
   const draft = await apiJSON(app.request, 'get', process.env.TILAPIERS_E2E_DRAFT);
   const [fish] = draft.fish;
   const [photo] = fish.photos;
-  // Use fixed metadata so the table assertion is independent of model detections.
+  const batch = {
+    id: 'legacy-batch', n: 2, fish_count: 1, reasons: ['1 fish not screened: too small.'],
+    annotated_url: null, raw_url: photo.url,
+  };
+  // Replay legacy fields independently of what the current model returns.
   await app.route(`**/api${path}`, (route) => route.fulfill({
     json: {
       ...round,
       capture_mode: 'batch',
-      fish: [{ ...fish, code: 'B2-03', photos: [{ ...photo, batch: { n: 2, index: 3 } }] }],
+      batches: [batch],
+      fish: [{
+        ...fish, code: 'B2-01', cls: 'Red sores', conf: 0.96, status: 'Needs action',
+        photos: [{ ...photo, batch: { ...batch, index: 1, cls: 'Red sores', seg_conf: 0.82, status: 'Flagged' } }],
+      }],
     },
   }));
 
-  const row = app.getByRole('table').getByRole('row').filter({ hasText: 'B2-03' });
-  await openRoute(app, path, row);
-  await expect(row.getByRole('cell').getByText('Batch photo 2 · #3', { exact: true })).toBeVisible();
-  await expect(row.getByText(/of 2 photos/)).toHaveCount(0);
+  const completed = app.getByRole('region', { name: 'Batch photos' });
+  await openRoute(app, path, completed);
+  const image = completed.getByRole('img', { name: 'Batch photo 2: 1 tilapia counted' });
+  await expect(image).toHaveAttribute('src', photo.url);
+  await image.scrollIntoViewIfNeeded();
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
+  await expectNumberedTilapia(completed, 0.82);
+  await expect(completed.getByText(/Red sores|96%|Flagged/)).toHaveCount(0);
+  await expectCountingView(app);
 });

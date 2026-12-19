@@ -1,41 +1,40 @@
 /**
- * Batch photo mode: pure helpers for the UI. The server runs the batch pipeline (`process_batch_photo()` in
- * backend/tilapiers/vision/pipeline.py) and returns the counts; these helpers word and re-count them.
+ * Batch photo mode: pure helpers for the UI. Batch mode identifies and COUNTS tilapia only; visual lesion
+ * screening stays in single-fish mode. The server runs the batch pipeline (`process_batch_photo()` in
+ * backend/tilapiers/vision/pipeline.py) and returns the count; these helpers word and re-count it.
  */
 
-/** Screening classes, as the server names them (backend/tilapiers/rules/health.py). */
-export const MODEL_CLASSES = Object.freeze(['Healthy', 'Red sores', 'Skin erosion']);
-
-export const DEFAULT_SEG_CONF = 0.65;
+/** Batch segmenter defaults, kept in sync with backend/tilapiers/vision/segmentation.py. */
+export const DEFAULT_SEG_CONF = 0.45;
+export const DEFAULT_NMS_IOU = 0.55;
 export const MAX_BATCH_FISH = 50;
-export const STATUS_HEALTHY = 'Healthy';
-export const STATUS_FLAGGED = 'Flagged';
-export const STATUS_NOT_SCREENED = 'Not screened';
-export const BATCH_STATUSES = Object.freeze([STATUS_HEALTHY, STATUS_FLAGGED, STATUS_NOT_SCREENED]);
+export const BATCH_CLASS = 'Tilapia';
+export const STATUS_COUNTED = 'Counted';
+/** Shown wherever a batch round would otherwise carry a health verdict. */
+export const BATCH_SCREENING_NOTE = 'Batch photos count tilapia only. Visual lesion screening is done in Single fish mode.';
 
-/** Status of one screened fish from its defect class: unknown or missing classes are "Not screened". */
-export function batchStatusOf(cls) {
-  if (!MODEL_CLASSES.includes(cls)) return STATUS_NOT_SCREENED;
-  return cls === STATUS_HEALTHY ? STATUS_HEALTHY : STATUS_FLAGGED;
+const unitConf = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+
+// Older batch results screened every fish; their screening notes no longer apply to a count.
+const SCREENING_NOTE_RE = /not screened|screening model/i;
+
+/** Batch notes worth showing: strings only, without the older per-fish screening notes. */
+export function batchReasons(reasons) {
+  return (Array.isArray(reasons) ? reasons : []).filter((x) => typeof x === 'string' && !SCREENING_NOTE_RE.test(x));
 }
 
 export function summarizeBatch(fish) {
-  const list = Array.isArray(fish) ? fish : [];
-  const count = (status) => list.filter((f) => f?.status === status).length;
-  return {
-    fish_count: list.length,
-    healthy_count: count(STATUS_HEALTHY),
-    flagged_count: count(STATUS_FLAGGED),
-    unscreened_count: count(STATUS_NOT_SCREENED),
-  };
+  return { fish_count: Array.isArray(fish) ? fish.length : 0 };
 }
 
-/** "6 fish counted · 4 Healthy · 2 Flagged" (+ " · 1 not screened" only when some were not screened). */
+/** "6 tilapia counted" (tilapia is its own plural). */
 export function formatBatchAnswer(summary) {
-  const s = summary || {};
-  const n = Number(s.fish_count) || 0;
-  const parts = [`${n} fish counted`, `${Number(s.healthy_count) || 0} Healthy`, `${Number(s.flagged_count) || 0} Flagged`];
-  const unscreened = Number(s.unscreened_count) || 0;
-  if (unscreened > 0) parts.push(`${unscreened} not screened`);
-  return parts.join(' · ');
+  const n = Math.max(0, Math.trunc(Number(summary?.fish_count) || 0));
+  return `${n} tilapia counted`;
+}
+
+/** Segmenter confidence as a whole percent ("87%"), or null when it is not a 0..1 number. */
+export function formatSegConf(conf) {
+  const c = unitConf(conf);
+  return c === null ? null : `${Math.round(c * 100)}%`;
 }

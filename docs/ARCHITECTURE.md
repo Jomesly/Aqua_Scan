@@ -8,7 +8,7 @@
 │ facility scale, ruler │ W, L   │ services.py                                             │◄►│ Settings, Results &  │
 └──────────────────────┘        │   ├─ vision/pipeline.py  (per photo)                     │  │ accuracy             │
                                  │   │    single: quality (notes) → screening (whole photo)│  │                      │
-                                 │   │    batch: segmentation → per-fish masked screening  │  │                      │
+                                 │   │    batch: segmentation → tilapia count (no screen)  │  │                      │
                                  │   │    → annotated photo; merge_sides (both photos)     │  └──────────────────────┘
                                  │   ├─ rules/  pure, unit-tested                          │
                                  │   │    weight (OLS, backward elimination, grouped CV)   │
@@ -32,9 +32,10 @@ There is no sampling board. Length and weight come only from the ruler and scale
 
 A round started as **Batch photo** (`rounds.capture_mode = 'batch'`; older rounds are `'single'`) takes one photo of many fish (`POST /api/rounds/{id}/batch-photo`):
 
-1. **Segmentation** (`vision/segmentation.py`): YOLO11s-seg (`backend/models/yolo11s_batch_seg.pt`, one class: tilapia), loaded on the first batch photo. At most 50 fish are kept, in reading order (top to bottom, then left to right).
-2. **Per-fish screening** (`pipeline.process_batch_photo`): each fish's crop is screened with everything outside its mask blurred, so a neighbour cannot decide its class. Each fish becomes Healthy, Flagged or Not screened.
-3. Each fish is stored as its own fish record (`B<n>-<index>`) under the batch photo; the annotated photo shows every outline with its number. `DELETE /api/rounds/{id}/batches/{batch_id}` removes a batch, its fish and only the files inside that round's folder.
+1. **Segmentation** (`vision/segmentation.py`): YOLO11s-seg v2 (`backend/models/yolo11s_batch_seg.pt`, one class: tilapia, trained with sharp backgrounds), loaded on the first batch photo. Confidence 0.45, NMS IoU 0.55. At most 50 fish are kept, in reading order (top to bottom, then left to right).
+2. **Identification and counting only** (`pipeline.process_batch_photo`): no per-fish crop, blur or lesion screening. Each fish is `Tilapia` / `Counted` with the segmenter's confidence. Visual lesion screening stays in Single fish mode, and single-fish photo uploads into a batch round are rejected.
+3. Each fish is stored as its own fish record (`B<n>-<index>`) under the batch photo; the annotated photo shows every aqua outline (dark underlay) with its `#n` tag at the mask's centroid, shifted apart when tags would overlap.
+4. Batch rounds get a neutral **Count only** health (applied on read, so older batch rounds that stored a screening verdict never show one), stay out of the health and screening agreement in Results & accuracy, and the fish CSV carries `capture_mode` with batch fish as `Tilapia` / `Counted`. `DELETE /api/rounds/{id}/batches/{batch_id}` removes a batch, its fish and only the files inside that round's folder.
 
 Inference runs in a worker thread, off the FastAPI event loop, so other requests are not blocked.
 

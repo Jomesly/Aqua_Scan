@@ -20,7 +20,7 @@ It screens; it does **not** diagnose, recommend treatment, or make the harvest d
 | Login, single operator account, profile, password | Working |
 | Ponds and stocking, cutoffs with a dated history, backup and restore | Working |
 | Sampling round: create, upload both sides per fish, immediate output, retake, complete | Working |
-| Batch photo mode: one photo of many fish; each fish is counted, outlined, numbered and screened on its own | Working with `backend/models/yolo11s_batch_seg.pt` (YOLO11s-seg, one class), loaded on the first batch photo. Choose **Batch photo** when starting a round. |
+| Batch photo mode: one photo of many fish; each tilapia is identified, counted, outlined and numbered (lesion screening stays in Single fish mode) | Working with `backend/models/yolo11s_batch_seg.pt` (YOLO11s-seg v2, one class; confidence 0.45, NMS IoU 0.55), loaded on the first batch photo. Choose **Batch photo** when starting a round. |
 | Image-quality check (sharpness, exposure, glare) | Working. Thresholds are starting values to tune on pilot photos. |
 | Disease screening | **Working with the team's YOLOv8s** (`backend/models/yolov8s_best.pt`). YOLO26s can be swapped in through `.env`. |
 | Length, weight, K | From the manual ruler and scale values. The sampling board (ArUco markers, flat-view photo measurement) was removed; rounds recorded with it keep their stored values. |

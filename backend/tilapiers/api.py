@@ -236,7 +236,7 @@ async def upload_batch_photo(round_id: int, request: Request, file: UploadFile =
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
         raise HTTPException(413, "Photo is larger than 20 MB.")
-    # Segmentation + up to 50 screening passes: run off the event loop so other requests are not blocked.
+    # Segmentation and tilapia counting: run off the event loop so other requests are not blocked.
     return await run_in_threadpool(call, svc(request).upload_batch_photo, round_id, data)
 
 
