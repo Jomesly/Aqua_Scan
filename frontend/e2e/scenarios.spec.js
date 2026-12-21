@@ -26,7 +26,7 @@ test('the round action bar is one row and clears the photo tiles', async ({ app 
   const bar = app.locator('.capture-bar');
   const barBox = await boxOf(bar);
   const add = await boxOf(bar.getByRole('button', { name: 'Add fish' }));
-  const finish = await boxOf(bar.getByRole('button', { name: /^Finish/ }));
+  const finish = await boxOf(bar.getByRole('button', { name: /^Save & finish/ }));
   const more = await boxOf(bar.getByRole('button', { name: 'More round actions' }));
   expect.soft(barBox.height, 'sticky action bar height').toBeLessThan(80);
   expect.soft(Math.abs(add.y + add.height / 2 - (finish.y + finish.height / 2)), 'Add and Finish centers').toBeLessThanOrEqual(1);
@@ -41,7 +41,7 @@ test('the round action bar is one row and clears the photo tiles', async ({ app 
 
 test('focused manual measurement inputs clear the action bar and bottom nav', async ({ app }) => {
   const fish = await openDraft(app);
-  await fish.getByText('Manual measurements (optional)', { exact: true }).click();
+  await fish.getByText('Add weight & length (optional)', { exact: true }).click();
   for (const name of ['Scale weight (g)', 'Ruler total length (cm)']) {
     const input = fish.getByRole('spinbutton', { name });
     await input.focus();
@@ -72,47 +72,60 @@ for (const dismissal of ['Escape', 'outside click']) {
   });
 }
 
-test('the account sheet exposes Profile, Theme and Log out and returns focus on Escape', async ({ app }) => {
+test('the account sheet exposes only Profile and Log out, theme toggle lives in top bar, and Escape returns focus', async ({ app }) => {
   const trigger = app.getByRole('button', { name: /^Account:/ });
   await openRoute(app, '/', trigger);
+  await expect(app.locator('.topbar').getByRole('button', { name: /^Switch to (light|dark) theme$/ })).toBeVisible();
   await trigger.click();
   const menu = app.getByRole('menu', { name: /^Account:/ });
+  await expect(menu.getByRole('menuitem')).toHaveCount(2);
   await expect(menu.getByRole('menuitem', { name: 'Profile', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /^(Light|Dark) theme$/ })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Log out', exact: true })).toBeVisible();
-  await expect(app.getByRole('note').filter({ hasText: 'seeded ponds' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /theme/i })).toHaveCount(0);
+  await expect(app.getByRole('note').filter({ hasText: 'Example data is loaded' })).toBeVisible();
   await app.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(trigger).toBeFocused();
 });
 
-test('scan setup keeps Start round above closed optional details', async ({ app }) => {
-  const start = app.getByRole('button', { name: 'Start round' });
+test('scan setup keeps Start scanning above closed optional details', async ({ app }) => {
+  const start = app.getByRole('button', { name: 'Start scanning' });
   await openRoute(app, '/sample', start);
   await expect(start).toBeInViewport({ ratio: 1 });
   expect(await app.evaluate(() => scrollY)).toBe(0);
   const details = app.locator('details.round-details');
   await expect(details).toHaveJSProperty('open', false);
   const summary = details.locator('summary');
-  await expect(summary).toContainText('Days of culture not set');
-  await expect(summary).toContainText('Fish count not set');
-  for (const label of ['Sampling date', 'Days of culture', 'Stocked or counted fish (N)', 'Notes (optional)']) {
+  await expect(summary).toContainText('Days since stocking not set');
+  await expect(summary).toContainText('Fish in pond not set');
+  for (const label of ['Date', 'Days since stocking', 'Estimated fish in pond', 'Notes (optional)']) {
     await expect(details.getByLabel(label, { exact: true })).toHaveCount(1);
     await expect(details.getByLabel(label, { exact: true })).toBeHidden();
   }
-  await expect(details.locator('[role="radiogroup"][aria-label="Capture condition"]')).toHaveCount(1);
-  await expect(details.locator('[role="radiogroup"][aria-label="Capture condition"]')).toBeHidden();
+  await expect(details.locator('[role="radiogroup"][aria-label="Lighting"]')).toHaveCount(1);
+  await expect(details.locator('[role="radiogroup"][aria-label="Lighting"]')).toBeHidden();
   await summary.click();
-  await expect(details.getByLabel('Days of culture', { exact: true })).toHaveValue('');
-  await expect(details.getByLabel('Stocked or counted fish (N)', { exact: true })).toHaveValue('');
+  await expect(details.getByLabel('Days since stocking', { exact: true })).toHaveValue('');
+  await expect(details.getByLabel('Estimated fish in pond', { exact: true })).toHaveValue('');
 });
 
-test('settings lists its sections and the Help pages back link returns to the list', async ({ app }) => {
+test('settings groups its sections without App updates and the Help pages back link returns to the list', async ({ app }) => {
   const index = app.getByRole('navigation', { name: 'Settings sections' });
   await openRoute(app, '/settings', index);
-  const labels = ['Cutoffs', 'Weight model', 'Backup & restore', 'Help pages', 'Results & accuracy'];
-  await expect(index.getByRole('listitem')).toHaveCount(labels.length);
-  for (const label of labels) await expect(index.getByRole('link', { name: label })).toBeVisible();
+  const general = index.getByRole('list', { name: 'General & everyday' });
+  const advanced = index.getByRole('list', { name: 'Advanced & thesis tools' });
+  await expect(general).toBeVisible();
+  await expect(advanced).toBeVisible();
+  await expect(general.getByRole('listitem')).toHaveCount(4);
+  for (const label of ['Backup & restore', 'Help pages', 'Profile']) {
+    await expect(general.getByRole('link', { name: label })).toBeVisible();
+  }
+  await expect(general.getByText('Light or dark screen', { exact: true })).toBeVisible();
+  await expect(advanced.getByRole('listitem')).toHaveCount(3);
+  for (const label of ['Results & accuracy', 'Detection cutoffs', 'Weight model']) {
+    await expect(advanced.getByRole('link', { name: label })).toBeVisible();
+  }
+  await expect(index.getByText(/App updates/i)).toHaveCount(0);
 
   await openRoute(app, '/settings?tab=content', app.getByRole('heading', { name: 'Edit help pages' }));
   await expect(app.getByRole('textbox', { name: 'Content', exact: true })).toBeVisible();
@@ -169,18 +182,17 @@ for (const { viewport, theme } of displayMatrix) {
 
     test('screens both real photos and displays manual weight, length and K after blur', async ({ app }) => {
       await setTheme(app.context(), theme);
-      const start = app.getByRole('button', { name: 'Start round' });
+      const start = app.getByRole('button', { name: 'Start scanning' });
       await openRoute(app, '/sample', start);
       await expect(app.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(app.getByRole('radiogroup', { name: 'Capture mode' })).toHaveCount(0);
       await app.locator('.pond-pick label').filter({ hasText: 'Pond 1' }).click();
       await start.click();
       await expect(app).toHaveURL(/\/rounds\/\d+$/);
-      await expect(app.getByText('Auto-detect (single fish or group photo)', { exact: true })).toBeVisible();
-      await app.locator('#smart-gallery-input').setInputFiles(demoPhotos.A);
+      await expect(app.getByRole('region', { name: 'Take or choose photo' })).toBeVisible();
+      await app.locator('#auto-gallery-input').setInputFiles(demoPhotos.A);
       const fish = app.locator('.fish-card');
       await expect(fish.getByRole('heading', { name: 'Fish F01' })).toBeVisible({ timeout: 30_000 });
-      await expect(fish.getByText('1 fish detected — Add Side B (other side) photo')).toBeVisible();
 
       const announcement = app.locator('main [role="status"][aria-live="polite"]');
       await fish.locator('input[type="file"][id$="-B"]').setInputFiles(demoPhotos.B);
@@ -195,13 +207,16 @@ for (const { viewport, theme } of displayMatrix) {
 
       const result = fish.locator('.fish-result');
       await expect(result).toBeVisible();
+      await expect(result.getByRole('heading', { name: 'Skin erosion found' })).toBeVisible();
+      await expect(result.locator('.verdict-sure-label')).toHaveText(/^How sure: \d+%$/);
+      await result.locator('details.tech-details summary').click();
       await expect(result.locator('.badge').filter({ hasText: 'Skin erosion' }).locator('.badge-suffix')).toHaveText(/^\d+%$/);
       await expect(result.locator('.badge').filter({ hasText: 'Needs action' })).toBeVisible();
       await expect(result.getByText('1 of 2 photos')).toHaveCount(0);
       await expect(result.locator('.measure')).toHaveCount(0);
       await expect(fish.getByText(/retake needed/i)).toHaveCount(0);
 
-      await fish.getByText('Manual measurements (optional)', { exact: true }).click();
+      await fish.getByText('Add weight & length (optional)', { exact: true }).click();
       const weight = fish.getByRole('spinbutton', { name: 'Scale weight (g)' });
       const length = fish.getByRole('spinbutton', { name: 'Ruler total length (cm)' });
       await expect(weight).toHaveValue('');

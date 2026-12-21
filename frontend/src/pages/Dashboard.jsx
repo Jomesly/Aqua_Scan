@@ -1,74 +1,101 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, Camera, ChevronRight, Clock, Fish, PencilLine } from 'lucide-react';
+import { ArrowRight, Camera, ChevronRight, Clock, Fish, History, PencilLine, ScanLine } from 'lucide-react';
 import { Card, Empty, LoadError, Loading, Notice } from '../components/ui';
-import { DemoTag, HealthBadge, ProvisionalTag, ReadinessBadge } from '../components/Status';
+import { DemoTag, HealthBadge, ProvisionalTag, StatusPill, plainHealth } from '../components/Status';
+import { MotionLink, Reveal, SPRING_PRESS, StaggerItem, StaggerList, TAP } from '../components/Motion';
 import { useResource } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { captureModeLabel } from '../lib/counting';
 import { fmtDate, fmtNum } from '../lib/format';
 import { NEEDS_ACTION, normalizeHealth } from '../lib/labels';
+import { formatBatchAnswer } from '../lib/batchPostProcess';
 
-function PondCard({ item }) {
+/** One plain sentence about the pond's last check, with no jargon. */
+function pondSummary(latest) {
+  if (!latest) return 'No checks yet. Scan a fish to start.';
+  if (normalizeHealth(latest.health) === 'Count only') return formatBatchAnswer({ fish_count: latest.n_fish });
+  return `Last health check: ${plainHealth(latest.health).label}`;
+}
+
+function PondCard({ item, heroDraftId }) {
   const { pond, latest, drafts } = item;
   const health = normalizeHealth(latest?.health);
   const tone = health === NEEDS_ACTION ? 'crit' : health === 'Watch' ? 'attn' : '';
   return (
-    <article className={`card pond-card ${tone}`}>
+    // The stagger moves a wrapper cell, so the card keeps its own CSS hover lift.
+    <StaggerItem className="stagger-cell">
+      <article className={`card pond-card ${tone}`}>
       <div className="pond-card-head">
         <div>
           <h2><Link to={`/ponds/${pond.id}`} className="stretched">{pond.name}</Link></h2>
-          <p className="subtle">
-            {latest ? `Last round ${fmtDate(latest.sampled_at)}` : 'No completed round yet'}
-            {latest?.avg_weight_g != null ? ` · ${fmtNum(latest.avg_weight_g, 0)}\u00A0g avg` : ''}
-          </p>
+          <p className="subtle">{latest ? `Checked ${fmtDate(latest.sampled_at)}` : 'Not checked yet'}</p>
         </div>
         {pond.source === 'demo' && <DemoTag />}
       </div>
-      {latest && (
-        <div className="status-pair">
-          <div><span className="k">Health</span><HealthBadge value={latest.health} /></div>
-          <div><span className="k">Harvest readiness</span><ReadinessBadge value={latest.readiness} /></div>
-        </div>
-      )}
-      {drafts.length > 0 && (
+      <div className="pond-card-status">
+        <StatusPill health={latest?.health} />
+        <p className="pond-card-line">{pondSummary(latest)}</p>
+      </div>
+      {drafts.length > 0 && drafts[0] !== heroDraftId && (
         <Link className="btn sm draft-link" to={`/rounds/${drafts[0]}`}>
-          <PencilLine size={16} aria-hidden="true" /> Resume draft round
+          <PencilLine size={16} aria-hidden="true" /> Resume unfinished scan
         </Link>
       )}
       <ChevronRight className="pond-card-chev" size={20} aria-hidden="true" />
-    </article>
+      </article>
+    </StaggerItem>
   );
 }
 
-/** Farm summary open by default so key farm figures are immediately visible on Home. */
-function FarmSummary({ data }) {
+/** The one big thing to do on Home: scan. Offers to resume an unfinished scan when there is one. */
+function ScanHero({ draft }) {
+  return (
+    <section className="scan-hero" aria-labelledby="scan-hero-h">
+      <span className="scan-hero-icon" aria-hidden="true"><ScanLine size={26} /></span>
+      <div className="scan-hero-text">
+        <h2 id="scan-hero-h">Scan your fish</h2>
+        <p>Snap 1 fish for a health check, or a group to count tilapia.</p>
+      </div>
+      <div className="scan-hero-actions">
+        <MotionLink className="btn primary hero-cta" to="/sample" whileTap={TAP} transition={SPRING_PRESS}>
+          <Camera size={20} aria-hidden="true" />Start scan
+        </MotionLink>
+        {draft && (
+          <Link className="resume-pill" to={`/rounds/${draft.id}`}>
+            <History size={16} aria-hidden="true" />Continue unfinished scan · {draft.pond}
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** One line ("2 ponds · 1 needs a look") that opens to the whole-farm figures. */
+function FarmOverview({ data }) {
   const latest = data.ponds.map((p) => p.latest).filter(Boolean);
   const biomass = latest.reduce((sum, l) => sum + (l.biomass_kg || 0), 0);
   const ready = latest.filter((l) => l.readiness === 'Ready').length;
   const flagged = latest.filter((l) => ['Watch', NEEDS_ACTION].includes(normalizeHealth(l.health))).length;
   const n = data.ponds.length;
-  const provisional = !data.thresholds_confirmed;
   const parts = [
     `${n} ${n === 1 ? 'pond' : 'ponds'}`,
-    flagged ? `${flagged} ${flagged === 1 ? 'needs' : 'need'} attention` : 'all normal',
-    latest.length ? `${fmtNum(biomass, 0)} kg standing` : null,
-  ].filter(Boolean);
+    flagged ? `${flagged} ${flagged === 1 ? 'needs' : 'need'} a look` : 'all looking fine',
+  ];
   return (
-    <details className={`farm-summary ${flagged ? 'attn' : ''}`} open>
+    <details className={`farm-summary ${flagged ? 'attn' : ''}`}>
       <summary>
         <ChevronRight size={18} aria-hidden="true" />
+        <span className="farm-summary-title">Farm overview</span>
         <span className="farm-summary-line">{parts.join(' · ')}</span>
-        {provisional && <span className="farm-summary-flag"><ProvisionalTag /></span>}
       </summary>
       <dl className="farm-figs">
-        <div><dt>Ponds monitored</dt><dd>{n}</dd><dd className="foot">{latest.length} with a completed round</dd></div>
-        <div><dt>Standing biomass</dt><dd>{fmtNum(biomass, 0)}<small>kg</small></dd><dd className="foot">Sum of latest estimates</dd></div>
-        <div className={ready ? 'good' : ''}><dt>Ready to harvest</dt><dd>{ready}<small>of {n}</small></dd><dd className="foot">All readiness indicators met</dd></div>
-        <div className={flagged ? 'crit' : ''}><dt>Needing attention</dt><dd>{flagged}</dd><dd className="foot">{flagged ? 'Watch or Needs action' : 'All monitored ponds normal'}</dd></div>
+        <div><dt>Ponds</dt><dd>{n}</dd><dd className="foot">{latest.length} checked at least once</dd></div>
+        <div><dt>Fish weight in ponds</dt><dd>{fmtNum(biomass, 0)}<small>kg</small></dd><dd className="foot">From the latest weighed checks</dd></div>
+        <div className={ready ? 'good' : ''}><dt>Ready to harvest</dt><dd>{ready}<small>of {n}</small></dd><dd className="foot">Size and health both met</dd></div>
+        <div className={flagged ? 'crit' : ''}><dt>Need a look</dt><dd>{flagged}</dd><dd className="foot">{flagged ? 'Watch or Needs care' : 'All ponds look fine'}</dd></div>
       </dl>
-      {provisional && (
+      {!data.thresholds_confirmed && (
         <p className="subtle farm-prov">
-          {!data.thresholds_confirmed && <>Status cutoffs are <strong>provisional</strong> until confirmed with BFAR. </>}
+          <ProvisionalTag>Starting cutoffs</ProvisionalTag> The status cutoffs have not been confirmed yet.{' '}
           <Link to="/settings?tab=cutoffs" className="inline-link">Review in Settings</Link>
         </p>
       )}
@@ -76,33 +103,11 @@ function FarmSummary({ data }) {
   );
 }
 
-function CurrentRoundCard({ round }) {
-  if (!round) return null;
-  return (
-    <section className="card current-round" aria-labelledby="current-round-h">
-      <div className="row-between wrap gap-s">
-        <div>
-          <span className="eyebrow">Current sampling round · Draft</span>
-          <h2 id="current-round-h">{round.pond_name}</h2>
-          <p className="subtle">
-            {fmtDate(round.sampled_at)} · {round.n_fish} {round.n_fish === 1 ? 'fish' : 'fish'}
-            {round.n_batches ? ` · ${round.n_batches} group ${round.n_batches === 1 ? 'photo' : 'photos'}` : ''}
-            {` · ${captureModeLabel(round.capture_mode)}`}
-          </p>
-        </div>
-        <Link className="btn primary" to={`/rounds/${round.id}`}>
-          <PencilLine size={18} aria-hidden="true" />Continue round
-        </Link>
-      </div>
-    </section>
-  );
-}
-
 function RecentRounds({ rounds }) {
   if (!rounds?.length) return null;
   return (
     <Card
-      title="Recent sampling rounds"
+      title="Recent scans"
       icon={Clock}
       flush
       actions={(
@@ -111,7 +116,7 @@ function RecentRounds({ rounds }) {
         </Link>
       )}
     >
-      <ul className="rlist recent-rounds" aria-label="Recent sampling rounds">
+      <ul className="rlist recent-rounds" aria-label="Recent scans">
         {rounds.map((r) => (
           <li key={r.id} className="rlist-item">
             <Link to={`/rounds/${r.id}`} className="round-row">
@@ -119,7 +124,7 @@ function RecentRounds({ rounds }) {
                 <strong>{r.pond_name}</strong>
                 <span className="subtle">
                   {fmtDate(r.sampled_at)} · {r.n_fish} fish
-                  {r.n_batches ? ` · ${r.n_batches} group${r.n_batches === 1 ? '' : 's'}` : ''}
+                  {r.n_batches ? ` · ${r.n_batches} batch ${r.n_batches === 1 ? 'photo' : 'photos'}` : ''}
                 </span>
                 {r.status === 'draft' && <span className="tag warn">Draft</span>}
                 {r.source === 'demo' && <DemoTag />}
@@ -146,22 +151,20 @@ export default function Dashboard() {
   const hour = new Date().getHours();
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const hasPonds = data.ponds.length > 0;
+  const current = data.current_round;
+  const draft = current ? { id: current.id, pond: current.pond_name } : null;
 
   return (
     <div className="stack">
       <div className="page-head home-head">
         <h1>{greet}, {user.full_name.split(' ')[0]}</h1>
-        {hasPonds && (
-          <Link className="btn primary" to="/sample"><Camera size={18} aria-hidden="true" />Start scan</Link>
-        )}
+        <p className="home-sub">{hasPonds ? 'Here is how your ponds are doing today.' : 'Welcome to Tilapiers.'}</p>
       </div>
 
-      {hasPonds && <FarmSummary data={data} />}
-
-      <CurrentRoundCard round={data.current_round} />
+      {hasPonds && <ScanHero draft={draft} />}
 
       {!data.screener?.available && (
-        <Notice kind="error"><strong>Screening model unavailable.</strong> {data.screener?.error} Fish will be marked “Not screened”.</Notice>
+        <Notice kind="error"><strong>Fish health check is unavailable.</strong> {data.screener?.error} Photos will be saved as “Not screened”.</Notice>
       )}
 
       {!hasPonds ? (
@@ -175,11 +178,12 @@ export default function Dashboard() {
       ) : (
         <>
           <section aria-labelledby="ponds-h" className="stack">
-            <h2 className="section-label" id="ponds-h">Ponds</h2>
-            <div className="pond-grid">
-              {data.ponds.map((p) => <PondCard key={p.pond.id} item={p} />)}
-            </div>
+            <h2 className="section-label" id="ponds-h">Your ponds</h2>
+            <StaggerList className="pond-grid">
+              {data.ponds.map((p) => <PondCard key={p.pond.id} item={p} heroDraftId={draft?.id} />)}
+            </StaggerList>
           </section>
+          <Reveal><FarmOverview data={data} /></Reveal>
           <RecentRounds rounds={data.recent_rounds} />
         </>
       )}

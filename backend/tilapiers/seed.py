@@ -11,12 +11,12 @@ from datetime import date, timedelta
 
 from .rules import health
 
-FAQS = """## How Smart Capture (auto-detect) works
-- Start a sampling round and take or choose a photo — you do not need to pick single-fish or group mode upfront.
-- **1 fish detected**: Tilapiers screens the fish for visible skin defects (skin erosion, red sores) and prompts you to add **Side B (the other side)** so both sides are checked together.
-- **2 or more fish detected**: Tilapiers outlines and numbers every tilapia (`#1`, `#2`, …), counts the batch, and lets you record an optional **Hand count** to compare against the system count. Visual lesion screening stays in single-fish mode.
-- **No fish detected**: nothing is saved; the app shows photo quality tips and lets you retake or treat the photo as one fish anyway.
-- If an edge-case photo is ever routed the wrong way, tap **Switch to group photo** or **Switch to single fish** under the result to re-run the same photo without picking it again.
+FAQS = """## How automatic scanning works
+- Start a scan and take or choose a photo. You do not need to pick single fish or batch first.
+- **1 fish**: Tilapiers checks the fish for visible skin defects (skin erosion, red sores). You can add **Side B (the other side)** so both sides are checked together.
+- **2 or more fish**: Tilapiers outlines and numbers every tilapia (#1, #2, …) and counts them. You can record an optional **Hand count** to compare. Batch photos are counted only, not checked for skin defects.
+- **No fish found**: the photo is kept as one fish marked **Not screened**, with tips for a better photo. Retake it, or remove the fish.
+- If a photo went the wrong way, tap **Multiple fish? Count as batch** or **Only 1 fish? Check health** under the result. The same photo is used again.
 
 ## Setting up the sampling station
 1. Fix the phone on a stand, or hold it steady, so it points straight down at the fish.
@@ -31,7 +31,7 @@ FAQS = """## How Smart Capture (auto-detect) works
 
 ## Comparing group counts with a hand count
 - Every group photo has an inline **Hand count** field (editable during the draft round or after the round is completed).
-- Tilapiers shows the live difference (`System: N · Hand: M · Diff: ±k`) and aggregates MAE, RMSE, exact-match rate, and mean bias under **Results & accuracy**.
+- Tilapiers shows the live difference (System: N · Hand: M · Diff: ±k) and aggregates MAE, RMSE, exact-match rate, and mean bias under **Results & accuracy**.
 
 ## Reading the Health status
 - **Normal**: no visible defect was flagged and the condition factor is in range.
@@ -82,6 +82,9 @@ LEGACY_SEED_SHA256 = {
     "6416e55f36532aae3aa18e47d53146c10f33dd3966172ca9add666a8688e0988",  # About as seeded by e0ed8d8
     "a07aec8b035b50d081259382ae15e86f90ca69549d9d7aa96b4e4a758515352c",  # FAQs as seeded by 64fa77c
     "e4811e33538b4aa01943e3168f31988b647585ebb18ea022b1e9901f6dd9a3c0",  # About as seeded by 64fa77c
+    "9a426f22a8c41bdc74b70031562afab807041936b7fb0a1a74b1df9d903ece43",  # FAQs as seeded by 3cf0ced
+    "f5e0883ed2a6da49f3ef6ccf87e5917ae086bdb7f4b7c657dd39cd37fb1c0aa4",  # About as seeded by 3cf0ced
+    "2ce7485446f28a8cd4b4daa73ef58c3e17f4401a00cf1ac611326da1f8fd172e",  # FAQs as seeded by 3564464
 }
 
 

@@ -7,7 +7,7 @@ const routes = [
   { label: 'Home', path: () => '/', ready: (page) => page.getByRole('link', { name: 'Start scan', exact: true }) },
   { label: 'Ponds', path: () => '/ponds', ready: (page) => page.getByRole('heading', { name: 'Your ponds' }) },
   { label: 'Pond', path: () => '/ponds/1', ready: (page) => page.getByRole('link', { name: 'Start scan for this pond' }) },
-  { label: 'New round', path: () => '/sample', ready: (page) => page.getByRole('button', { name: 'Start round' }) },
+  { label: 'New round', path: () => '/sample', ready: (page) => page.getByRole('button', { name: 'Start scanning' }) },
   { label: 'History', path: () => '/history', ready: (page) => page.getByRole('heading', { name: 'Sampling rounds' }) },
   { label: 'Round (single)', path: () => process.env.TILAPIERS_E2E_DRAFT, ready: (page) => page.getByRole('heading', { name: 'Fish F01' }) },
   { label: 'Round (batch)', path: () => process.env.TILAPIERS_E2E_BATCH_DRAFT, ready: (page) => page.getByRole('region', { name: 'Batch capture' }) },

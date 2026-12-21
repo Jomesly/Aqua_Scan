@@ -5,13 +5,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
   test.describe(`round history at ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport });
 
-    test('home shows the open farm summary and links to filterable round history', async ({ app }) => {
-      const resume = app.getByRole('link', { name: 'Continue round' });
+    test('home shows collapsed farm overview, unfinished scan pill, and links to filterable round history', async ({ app }) => {
+      const resume = app.getByRole('link', { name: /^Continue unfinished scan/ });
       await openRoute(app, '/', resume);
-      await expect(app.locator('details.farm-summary[open]').getByText('Ponds monitored')).toBeVisible();
-      await expect(app.getByText('Current sampling round · Draft')).toBeVisible();
+      const summary = app.locator('details.farm-summary');
+      await expect(summary).toHaveJSProperty('open', false);
+      await summary.locator('summary').click();
+      await expect(app.locator('details.farm-summary[open]').getByText('Ponds', { exact: true })).toBeVisible();
       const draft = await resume.getAttribute('href');
-      const recent = app.getByRole('list', { name: 'Recent sampling rounds' });
+      const recent = app.getByRole('list', { name: 'Recent scans' });
       await expect(recent.locator(`a[href="${draft}"]`)).toBeVisible();
       await expectAccessible(app);
 

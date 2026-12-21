@@ -6,6 +6,7 @@ import '@fontsource-variable/geist-mono';
 import './styles.css';
 import Shell from './components/Shell';
 import { ToastProvider } from './components/ui';
+import { ConfirmProvider, MotionProvider } from './components/Motion';
 import { AuthProvider } from './lib/auth';
 import Login from './pages/Login';
 import Landing from './pages/Landing';
@@ -48,10 +49,14 @@ const router = createBrowserRouter([
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <AuthProvider>
-      <ToastProvider>
-        <RouterProvider router={router} />
-      </ToastProvider>
-    </AuthProvider>
+    <MotionProvider>
+      <AuthProvider>
+        <ToastProvider>
+          <ConfirmProvider>
+            <RouterProvider router={router} />
+          </ConfirmProvider>
+        </ToastProvider>
+      </AuthProvider>
+    </MotionProvider>
   </React.StrictMode>,
 );

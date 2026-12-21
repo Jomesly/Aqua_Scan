@@ -131,9 +131,36 @@ def test_64fa77c_seed_pages_upgrade_and_operator_edits_survive(settings):
         edited = bodies[key] + "\nOur operator's fish sampling notes."
         svc.set_content(key, "Local field guide", edited)
     assert "CS 401 – Thesis 2" in ABOUT
-    assert "How Smart Capture (auto-detect) works" in FAQS
+    assert "How automatic scanning works" in FAQS
     seed_base(svc)
     for key, body in bodies.items():
         page = svc.get_content(key)
         assert page["title"] == "Local field guide"
         assert page["body_md"] == body + "\nOur operator's fish sampling notes."
+
+
+def test_6be8b67_faq_upgrades_and_operator_edits_survive(settings):
+    source = subprocess.check_output(
+        ["git", "show", "6be8b67:backend/tilapiers/seed.py"], cwd=LEGACY_SEED_DIR.parents[2], timeout=30,
+    ).decode("utf-8")
+    legacy_faq = None
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FAQS":
+            legacy_faq = ast.literal_eval(node.value)
+    assert legacy_faq and "How Smart Capture" in legacy_faq
+    assert hashlib.sha256(legacy_faq.encode("utf-8")).hexdigest() in LEGACY_SEED_SHA256
+
+    settings.data_dir.mkdir()
+    svc = Services(Database(settings.db_path), settings, FakeScreener())
+    svc.set_content("faqs", "Previous FAQ title", legacy_faq)
+    seed_base(svc)
+    upgraded = svc.get_content("faqs")
+    assert upgraded["body_md"] == FAQS != legacy_faq
+    assert "How automatic scanning works" in upgraded["body_md"]
+
+    edited = legacy_faq + "\n\nOperator pond-edge checklist."
+    svc.set_content("faqs", "Operator FAQ", edited)
+    seed_base(svc)
+    kept = svc.get_content("faqs")
+    assert kept["title"] == "Operator FAQ"
+    assert kept["body_md"] == edited

@@ -3,8 +3,21 @@ import {
   ArrowRight, Camera, CheckCircle2, ClipboardCheck, Download, Eraser, LineChart, Ruler, Scale, ShieldCheck,
   Stethoscope, UserRound, Wrench,
 } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { FishMark, ThemeToggle } from '../components/Shell';
+import { EASE_OUT, MotionLink, Reveal, SPRING_PRESS, TAP } from '../components/Motion';
 import { useAuth } from '../lib/auth';
+
+/* Motion here only swaps existing elements for motion.<same tag> with the same class: the landing layout,
+   DOM tree and .lp-* styles stay exactly as they were. */
+const press = { whileTap: TAP, transition: SPRING_PRESS };
+/* Fade-only reveal for cards that own a CSS hover transform (an inline transform would cancel it). */
+const fadeIn = (reduce, delay = 0) => ({
+  initial: reduce ? false : { opacity: 0 },
+  whileInView: { opacity: 1 },
+  viewport: { once: true, amount: 0.15 },
+  transition: { duration: 0.5, ease: EASE_OUT, delay },
+});
 
 const PROOF = [
   { value: '0.90', label: 'detector precision on held-out test photos' },
@@ -50,13 +63,18 @@ const ROLES = [
 ];
 
 function HeroPreview() {
+  const reduce = useReducedMotion();
   return (
-    <div className="lp-preview" aria-hidden="true">
+    <motion.div className="lp-preview" aria-hidden="true"
+      initial={reduce ? false : { opacity: 0, y: 24, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.7, ease: EASE_OUT, delay: 0.15 }}>
       <div className="lp-window">
         <div className="lp-window-bar"><i /><i /><i /><span>tilapiers · Fish 7 of 20</span></div>
         <div className="lp-shot">
           <img src="/landing/fish-erosion.jpg" alt="" width="452" height="309" />
-          <span className="lp-box"><b>Skin erosion · 78%</b></span>
+          <motion.span className="lp-box"
+            initial={reduce ? false : { opacity: 0, scale: 1.08 }} animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.6, ease: EASE_OUT, delay: 0.7 }}><b>Skin erosion · 78%</b></motion.span>
         </div>
         <div className="lp-measure">
           <div><small>Length</small><strong>28.5<em>cm</em></strong></div>
@@ -92,12 +110,13 @@ function HeroPreview() {
         <ClipboardCheck size={18} />
         <div><strong>2 fish need action</strong><small>Pond 2 · Sep 11</small></div>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
 export default function Landing() {
   const { user } = useAuth();
+  const reduce = useReducedMotion();
   const primary = user
     ? { to: '/', label: 'Open your dashboard' }
     : { to: '/login', label: 'Try the live demo' };
@@ -119,7 +138,7 @@ export default function Landing() {
           <div className="lp-nav-actions">
             <ThemeToggle />
             {!user && <Link to="/login" className="btn ghost lp-hide-sm">Log in</Link>}
-            <Link to={primary.to} className="btn primary">{user ? 'Dashboard' : 'Try the demo'}</Link>
+            <MotionLink to={primary.to} className="btn primary" {...press}>{user ? 'Dashboard' : 'Try the demo'}</MotionLink>
           </div>
         </div>
       </header>
@@ -127,7 +146,9 @@ export default function Landing() {
       <main id="lp-main">
         <section className="lp-hero">
           <div className="lp-container lp-hero-grid">
-            <div className="lp-hero-copy">
+            <motion.div className="lp-hero-copy"
+              initial={reduce ? false : { opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.6, ease: EASE_OUT }}>
               <span className="lp-eyebrow"><span className="lp-dot-live" />CS 401 – Thesis 2 · Hybrid YOLOv11 Web Framework</span>
               <h1>Health monitoring and batch identification for Nile tilapia ponds.</h1>
               <p className="lp-lede">
@@ -135,43 +156,43 @@ export default function Landing() {
                 defects) or group photos (outlining, numbering, and counting every fish), round after round.
               </p>
               <div className="lp-cta">
-                <Link to={primary.to} className="btn primary lp-btn-lg">{primary.label}<ArrowRight size={18} aria-hidden="true" /></Link>
-                <a href="#how" className="btn lp-btn-lg">See how it works</a>
+                <MotionLink to={primary.to} className="btn primary lp-btn-lg" {...press}>{primary.label}<ArrowRight size={18} aria-hidden="true" /></MotionLink>
+                <motion.a href="#how" className="btn lp-btn-lg" {...press}>See how it works</motion.a>
               </div>
               <p className="lp-trust">
                 <ShieldCheck size={16} aria-hidden="true" />
                 Built with BFAR. Runs in the browser of the phone you already carry to the pond.
               </p>
-            </div>
+            </motion.div>
             <HeroPreview />
           </div>
         </section>
 
         <section className="lp-proof" aria-label="Results">
           <div className="lp-container lp-proof-grid">
-            {PROOF.map((p) => (
-              <div key={p.label}>
+            {PROOF.map((p, i) => (
+              <Reveal key={p.label} delay={i * 0.06} y={12}>
                 <strong>{p.value}</strong>
                 <span>{p.label}</span>
-              </div>
+              </Reveal>
             ))}
           </div>
         </section>
 
         <section id="how" className="lp-section">
           <div className="lp-container">
-            <div className="lp-head">
+            <Reveal className="lp-head">
               <span className="lp-kicker">How it works</span>
               <h2>From the pond to a decision in three steps.</h2>
-            </div>
+            </Reveal>
             <ol className="lp-steps">
               {STEPS.map(({ icon: Icon, title, body }, i) => (
-                <li key={title}>
+                <Reveal as="li" key={title} delay={i * 0.08}>
                   <span className="lp-step-num">{String(i + 1).padStart(2, '0')}</span>
                   <Icon size={22} aria-hidden="true" className="lp-step-icon" />
                   <h3>{title}</h3>
                   <p>{body}</p>
-                </li>
+                </Reveal>
               ))}
             </ol>
           </div>
@@ -179,12 +200,12 @@ export default function Landing() {
 
         <section id="features" className="lp-section lp-section-tint">
           <div className="lp-container">
-            <div className="lp-head">
+            <Reveal className="lp-head">
               <span className="lp-kicker">Features</span>
               <h2>The numbers a pond manager asks for, from a photo and a scale.</h2>
-            </div>
+            </Reveal>
             <div className="lp-bento">
-              <article className="lp-tile lp-tile-photo">
+              <motion.article className="lp-tile lp-tile-photo" {...fadeIn(reduce)}>
                 <div className="lp-tile-copy">
                   <Eraser size={20} aria-hidden="true" />
                   <h3>Skin-defect screening</h3>
@@ -195,16 +216,16 @@ export default function Landing() {
                   <img src="/landing/fish-healthy.jpg" alt="A healthy Nile tilapia on a white surface, screened as Healthy" width="640" height="640" />
                   <figcaption className="badge tone-good"><ShieldCheck size={14} aria-hidden="true" />Healthy · 94%</figcaption>
                 </figure>
-              </article>
+              </motion.article>
 
-              <article className="lp-tile">
+              <motion.article className="lp-tile" {...fadeIn(reduce, 0.06)}>
                 <Scale size={20} aria-hidden="true" />
                 <h3>Weight and condition</h3>
                 <p>Scale weight and ruler length give each fish its condition factor K and the pond its biomass.</p>
                 <div className="lp-mini-stat"><strong>329 g</strong><span>weighed · 28.5 cm</span></div>
-              </article>
+              </motion.article>
 
-              <article className="lp-tile">
+              <motion.article className="lp-tile" {...fadeIn(reduce, 0.12)}>
                 <ClipboardCheck size={20} aria-hidden="true" />
                 <h3>Harvest readiness</h3>
                 <ul className="lp-checks">
@@ -212,9 +233,9 @@ export default function Landing() {
                   <li><CheckCircle2 size={16} aria-hidden="true" />Weight CV 13%, under 25%</li>
                   <li><CheckCircle2 size={16} aria-hidden="true" />Condition factor K 1.47</li>
                 </ul>
-              </article>
+              </motion.article>
 
-              <article className="lp-tile lp-tile-wide">
+              <motion.article className="lp-tile lp-tile-wide" {...fadeIn(reduce, 0.06)}>
                 <div>
                   <LineChart size={20} aria-hidden="true" />
                   <h3>Growth curve per pond</h3>
@@ -229,32 +250,32 @@ export default function Landing() {
                     <circle key={x} cx={x} cy={y} r="4.5" className="lp-dot" />
                   ))}
                 </svg>
-              </article>
+              </motion.article>
 
-              <article className="lp-tile">
+              <motion.article className="lp-tile" {...fadeIn(reduce, 0.12)}>
                 <Download size={20} aria-hidden="true" />
                 <h3>Your data, exportable</h3>
                 <p>Download fish and round records as CSV for reports, audits or your own analysis.</p>
-              </article>
+              </motion.article>
             </div>
           </div>
         </section>
 
         <section id="teams" className="lp-section">
           <div className="lp-container">
-            <div className="lp-head">
+            <Reveal className="lp-head">
               <span className="lp-kicker">For the operator</span>
               <h2>One account, one record of every pond.</h2>
-            </div>
+            </Reveal>
             <div className="lp-roles">
-              {ROLES.map(({ icon: Icon, name, items }) => (
-                <article key={name} className="lp-role">
+              {ROLES.map(({ icon: Icon, name, items }, i) => (
+                <motion.article key={name} className="lp-role" {...fadeIn(reduce, i * 0.06)}>
                   <span className="lp-role-icon"><Icon size={20} aria-hidden="true" /></span>
                   <h3>{name}</h3>
                   <ul>
                     {items.map((t) => <li key={t}>{t}</li>)}
                   </ul>
-                </article>
+                </motion.article>
               ))}
             </div>
           </div>
@@ -262,14 +283,14 @@ export default function Landing() {
 
         <section className="lp-section">
           <div className="lp-container">
-            <div className="lp-band">
+            <Reveal className="lp-band" y={14}>
               <div>
                 <h2>See it on a real pond record.</h2>
                 <p>The demo has two seeded ponds with five rounds each. Log in with the demo operator account
                   and upload your own photos.</p>
               </div>
-              <Link to={primary.to} className="btn lp-btn-lg lp-btn-light">{primary.label}<ArrowRight size={18} aria-hidden="true" /></Link>
-            </div>
+              <MotionLink to={primary.to} className="btn lp-btn-lg lp-btn-light" {...press}>{primary.label}<ArrowRight size={18} aria-hidden="true" /></MotionLink>
+            </Reveal>
           </div>
         </section>
       </main>

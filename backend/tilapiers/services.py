@@ -14,6 +14,8 @@ import threading
 import time
 import zipfile
 import zlib
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -77,6 +79,28 @@ def _first(*values):
     return next((v for v in values if v is not None), None)
 
 
+@dataclass
+class _Pending:
+    """One photo between upload and save; see Services._pending_photo."""
+
+    stamp: int
+    raw: Path
+    ann: Path
+    ann_tmp: Path
+    gen: int
+    t: Thresholds
+    placed: bool = False
+    keep: bool = False
+
+    def place_annotation(self, wanted):
+        """Move the finished drawing next to the photo (call under the round lock); its stored path or None."""
+        if not wanted or not self.ann_tmp.exists():
+            return None
+        self.ann_tmp.replace(self.ann)
+        self.placed = True
+        return str(self.ann)
+
+
 class Services:
     def __init__(self, db, settings, screener, segmenter=None):
         self.db = db
@@ -85,6 +109,7 @@ class Services:
         self._segmenter = segmenter
         # Serialises writes that must see a consistent round (batch photos vs complete/delete, restore).
         self._round_lock = threading.RLock()
+        self._last_stamp = 0  # newest photo/batch id handed out, under _round_lock
         self._restore_gen = 0  # bumped by every restore; uploads screened across a restore are dropped
         # Password check + session epoch read are atomic with password changes.
         self._auth_lock = threading.Lock()
@@ -281,7 +306,7 @@ class Services:
     def _assessment_of(r, snapshot_json):
         """A stored snapshot, shown count-only for batch rounds so v1.1.0 batch rounds never raise health alerts."""
         a = json.loads(snapshot_json)
-        return health.count_only_assessment(a) if r.get("capture_mode") == "batch" else a
+        return health.count_only_assessment(a) if r.get("capture_mode") == "batch" else health.split_counts(a)
 
     def update_round(self, round_id, data):
         r = self._round_row(round_id)
@@ -448,26 +473,33 @@ class Services:
         if r.get("capture_mode") == "batch":  # a single-fish photo would screen a counted fish
             raise Invalid("This round takes batch photos only. Use a Single fish round for lesion screening.")
         if self._fish_is_batch_origin(fish_id, r.get("capture_mode")):
-            raise Invalid("This fish was counted in a group photo. Use single-fish capture for Side A/B screening.")
+            raise Invalid("Cannot upload a single-fish photo onto a batch-counted fish.")
         if r["status"] != "draft":
             raise Invalid("A completed round cannot be edited.")
         try:
             img = quality.load(data)
         except Exception as exc:
             raise Invalid("That file is not a readable photo.") from exc
-        stamp = int(time.time() * 1000)
-        d = self._round_dir(r["id"])
-        raw = d / f"fish{fish_id}_{side}_{stamp}.jpg"
-        ann = d / f"fish{fish_id}_{side}_{stamp}_annotated.jpg"
-        cv2.imwrite(str(raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
-        result = pipeline.process_photo(img, self.thresholds(), self.screener, ann)
-        self.db.run("UPDATE photos SET current = 0 WHERE fish_id = ? AND side = ?", (fish_id, side))
-        pid = self.db.insert("photos", {"fish_id": fish_id, "side": side, "path": str(raw),
-                                        "annotated_path": str(ann) if result["annotated"] else None,
-                                        "ok": int(result["ok"]), "result_json": json.dumps(result)})
-        fish = self.reprocess_fish(fish_id)
-        photo = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
-        return {"photo": photo, "fish": fish}
+        with self._pending_photo(r["id"], f"fish{fish_id}_{side}", img) as pend:
+            result = pipeline.process_photo(img, pend.t, self.screener, pend.ann_tmp)
+            with self._round_lock:
+                self._check_not_restored(pend.gen)
+                now = self.db.one("SELECT r.status FROM fish f JOIN rounds r ON r.id = f.round_id WHERE f.id = ?",
+                                  (fish_id,))
+                if not now:
+                    raise Invalid("This fish was removed while the photo was being processed.")
+                if now["status"] != "draft":
+                    raise Invalid("A completed round cannot be edited.")
+                ann = pend.place_annotation(result["annotated"])
+                with self.db.transaction():
+                    self.db.run("UPDATE photos SET current = 0 WHERE fish_id = ? AND side = ?", (fish_id, side))
+                    pid = self.db.insert("photos", {
+                        "fish_id": fish_id, "side": side, "path": str(pend.raw), "annotated_path": ann,
+                        "ok": int(result["ok"]), "result_json": json.dumps({**result, "annotated": bool(ann)})})
+                    fish = self.reprocess_fish(fish_id)
+                pend.keep = True
+                photo = self._photo_view(self.db.one("SELECT * FROM photos WHERE id = ?", (pid,)))
+                return {"photo": photo, "fish": fish}
 
     # ------------------------------------------------------------------ batch photo & Smart Capture
     @property
@@ -600,14 +632,16 @@ class Services:
             if cap and cap.get("id"):
                 taken.add(str(cap["id"]))
         d = self._round_dir(round_id)
-        stamp = int(time.time() * 1000)
+        stamp = max(int(time.time() * 1000), self._last_stamp + 1)
         while (
             str(stamp) in taken
             or (d / f"{prefix}_{stamp}.jpg").exists()
             or (d / f"batch_{stamp}.jpg").exists()
             or (d / f"capture_{stamp}.jpg").exists()
+            or (d / f"auto_{stamp}.jpg").exists()
         ):
             stamp += 1
+        self._last_stamp = stamp  # a switch reserves an id without writing a photo, so files alone cannot tell
         return stamp, d / f"{prefix}_{stamp}.jpg", d / f"{prefix}_{stamp}_annotated.jpg"
 
     def upload_batch_photo(self, round_id, data):
@@ -834,6 +868,216 @@ class Services:
                 raise
             finally:
                 ann_tmp.unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ automatic capture and one-tap switches
+    @contextmanager
+    def _pending_photo(self, round_id, prefix, img=None, raw=None):
+        """Files of one photo being processed, safe against a restore, a delete or a completion in the meantime.
+
+        The raw photo is written under the round lock (or `raw`, a stored one, is reused); the annotation is drawn
+        in data_dir/.pending, outside the uploads folder a restore replaces. Unless the caller sets `keep`, the
+        files made here are removed again, but never once a restore has swapped the folder.
+        """
+        with self._round_lock:
+            if self._round_row(round_id)["status"] != "draft":
+                raise Invalid("A completed round cannot be edited.")
+            stamp, new_raw, ann = self._reserve_stamp(round_id, prefix)
+            gen = self._restore_gen
+            t = self.thresholds()
+            if img is not None and not cv2.imwrite(str(new_raw), img, [cv2.IMWRITE_JPEG_QUALITY, 90]):
+                raise Invalid("The photo could not be saved.")
+        pending = self.settings.data_dir / ".pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        pend = _Pending(stamp=stamp, raw=new_raw if img is not None else raw, ann=ann, gen=gen, t=t,
+                        ann_tmp=pending / f"round{round_id}_{prefix}_{stamp}_{threading.get_ident()}_annotated.jpg")
+        try:
+            yield pend
+        finally:
+            pend.ann_tmp.unlink(missing_ok=True)
+            if not pend.keep:
+                with self._round_lock:
+                    if self._restore_gen == gen:
+                        if img is not None:
+                            self._unlink_upload(new_raw, round_id)
+                        if pend.placed:
+                            self._unlink_upload(ann, round_id)
+
+    def _check_not_restored(self, gen):
+        if self._restore_gen != gen:
+            raise Invalid("A backup was restored while the photo was being processed. Upload it again.")
+
+    def _check_open_auto_round(self, round_id, not_auto="This round uses a fixed capture mode."):
+        r = self._round_row(round_id)
+        if r["status"] != "draft":
+            raise Invalid("A completed round cannot be edited.")
+        if r.get("capture_mode") != "auto":
+            raise Invalid(not_auto)
+
+    def _check_switchable(self, round_id):
+        self._check_open_auto_round(round_id, "Mode switching is only available in automatic capture rounds.")
+
+    def _insert_batch_fish(self, round_id, result, stamp, raw, ann):
+        """Every fish of a batch photo, plus its system count. Call inside a transaction, under the round lock."""
+        batch = {"id": str(stamp), "n": max((b["n"] for b in self._batches(round_id)), default=0) + 1}
+        stored = {**result, "annotated": bool(ann)}
+        for f in result["fish"]:
+            fid = self.db.insert("fish", {"round_id": round_id, "code": f"B{batch['n']}-{f['index']:02d}",
+                                          "source": "real", "status": health.UNSCREENED})
+            self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw), "annotated_path": ann, "ok": 1,
+                                      "result_json": json.dumps(self._batch_fish_result(stored, f, batch))})
+            self.reprocess_fish(fid)
+        if result["fish"]:
+            self._insert_batch_check(round_id, batch["id"], result["fish_count"])
+        return batch
+
+    def _insert_single_fish(self, round_id, result, stamp, raw, ann):
+        """One screened fish with this photo as Side A. Call inside a transaction, under the round lock."""
+        fid = self.db.insert("fish", {"round_id": round_id, "code": self._next_fish_code(round_id),
+                                      "source": "real", "status": health.UNSCREENED})
+        stored = {**result, "annotated": bool(ann), "capture": {"id": str(stamp), "mode": "single"}}
+        self.db.insert("photos", {"fish_id": fid, "side": "A", "path": str(raw), "annotated_path": ann,
+                                  "ok": int(result["ok"]), "result_json": json.dumps(stored)})
+        return self.reprocess_fish(fid)
+
+    def _batch_payload(self, round_id, result, batch):
+        view = next((b for b in self._batches(round_id) if b["id"] == batch["id"]), None) or {}
+        return {**{k: result[k] for k in ("fish_count", "fish", "reasons", "quality", "inference_ms")},
+                "id": batch["id"], "n": batch["n"], "system_count": view.get("system_count", result["fish_count"]),
+                **{k: view.get(k) for k in ("hand_count", "note", "annotated_url", "raw_url")}}
+
+    def upload_auto_photo(self, round_id, data):
+        """Automatic capture: decide single fish vs. batch photo on one decoded image and save the winning mode."""
+        self._check_open_auto_round(round_id)
+        try:
+            img = quality.load(data)
+        except Exception as exc:
+            raise Invalid("That file is not a readable photo.") from exc
+        with self._pending_photo(round_id, "auto", img) as pend:
+            res = pipeline.process_auto_photo(img, pend.t, self.screener, self.segmenter, pend.ann_tmp,
+                                              seg_conf=pend.t.batch_seg_conf)
+            result = res[res["mode"]]
+            with self._round_lock:
+                self._check_not_restored(pend.gen)
+                try:  # completed or deleted while the photo was being processed
+                    self._check_open_auto_round(round_id)
+                except NotFound as exc:
+                    raise Invalid("The round was deleted while the photo was being processed.") from exc
+                if res["mode"] == "single":
+                    ann = pend.place_annotation(result["annotated"])
+                    with self.db.transaction():
+                        fish = self._insert_single_fish(round_id, result, pend.stamp, pend.raw, ann)
+                    pend.keep = True
+                    return {"mode": "single", "fish": fish, "round": self.get_round(round_id)}
+                ann = pend.place_annotation(result["annotated"] and result["fish"])
+                with self.db.transaction():
+                    batch = self._insert_batch_fish(round_id, result, pend.stamp, pend.raw, ann)
+                pend.keep = bool(result["fish"])  # nothing refers to a photo without fish: do not keep it
+                return {"mode": "batch", "batch": self._batch_payload(round_id, result, batch),
+                        "round": self.get_round(round_id)}
+
+    def _stored_round_photo(self, path, round_id):
+        """(path, image) of a photo already saved in this round's own folder."""
+        p = Path(path).resolve() if path else None
+        if not p or not p.is_relative_to((self.settings.uploads_dir / f"round_{round_id}").resolve()) or not p.is_file():
+            raise Invalid("Saved raw photo is missing.")
+        try:
+            return p, quality.load(p)
+        except Exception as exc:
+            raise Invalid("The saved photo could not be read.") from exc
+
+    def _fish_state(self, round_id, fish_ids, batch_id=None):
+        """What a switch would replace. Compared before and after inference so nothing added meanwhile is lost."""
+        marks = ",".join("?" * len(fish_ids))
+        fish = self.db.all(f"SELECT id, scale_weight_g, ruler_length_cm, tech_signs, tech_note FROM fish "
+                           f"WHERE id IN ({marks}) ORDER BY id", tuple(fish_ids))
+        photos = self.db.all(f"SELECT id FROM photos WHERE fish_id IN ({marks}) ORDER BY id", tuple(fish_ids))
+        hand = self.db.one("SELECT hand_count, note FROM batch_checks WHERE round_id = ? AND batch_id = ?",
+                           (round_id, batch_id)) if batch_id else None
+        return fish, photos, hand
+
+    def _photo_paths(self, fish_ids):
+        marks = ",".join("?" * len(fish_ids))
+        rows = self.db.all(f"SELECT path, annotated_path FROM photos WHERE fish_id IN ({marks})", tuple(fish_ids))
+        return {p for r in rows for p in (r["path"], r["annotated_path"]) if p}
+
+    def _unlink_if_unreferenced(self, paths, round_id):
+        for path in paths:
+            if not self.db.one("SELECT 1 FROM photos WHERE path = ? OR annotated_path = ? LIMIT 1", (path, path)):
+                self._unlink_upload(path, round_id)
+
+    def _recheck_switch(self, pend, round_id, fish_ids, before, batch_id=None):
+        self._check_not_restored(pend.gen)
+        try:
+            self._check_switchable(round_id)
+        except NotFound as exc:
+            raise Invalid("The round was deleted while the photo was being processed.") from exc
+        if self._fish_state(round_id, fish_ids, batch_id) != before:
+            raise Conflict("This photo changed while it was being processed. Try again.")
+
+    def switch_fish_to_batch(self, fish_id):
+        """One tap in a draft auto round: count a single fish's Side A photo as a batch photo instead."""
+        with self._round_lock:
+            f = self.db.one("SELECT round_id FROM fish WHERE id = ?", (fish_id,))
+            if not f:
+                raise NotFound("Fish not found")
+            round_id = f["round_id"]
+            self._check_switchable(round_id)
+            if self._fish_is_batch_origin(fish_id):
+                raise Invalid("This fish is already part of a batch photo.")
+            side_a = self.db.one("SELECT path FROM photos WHERE fish_id = ? AND side = 'A' AND current = 1 "
+                                 "ORDER BY id DESC LIMIT 1", (fish_id,))
+            if not side_a:
+                raise Invalid("No Side A photo found to switch to batch.")
+            raw, img = self._stored_round_photo(side_a["path"], round_id)
+            before = self._fish_state(round_id, [fish_id])
+            gen = self._restore_gen
+        with self._pending_photo(round_id, "batch", raw=raw) as pend:
+            self._check_not_restored(gen)
+            result = pipeline.process_batch_photo(img, pend.t, self.segmenter, pend.ann_tmp,
+                                                  seg_conf=pend.t.batch_seg_conf)
+            with self._round_lock:
+                self._recheck_switch(pend, round_id, [fish_id], before)
+                if not result["fish"]:  # keep the single fish exactly as it was
+                    raise Invalid("No multiple tilapia found in that photo to switch to batch.")
+                old_paths = self._photo_paths([fish_id])
+                ann = pend.place_annotation(result["annotated"])
+                with self.db.transaction():
+                    self._drop_fish(fish_id)
+                    batch = self._insert_batch_fish(round_id, result, pend.stamp, raw, ann)
+                pend.keep = True
+                self._unlink_if_unreferenced(old_paths, round_id)
+                return {"mode": "batch", "batch": self._batch_payload(round_id, result, batch),
+                        "round": self.get_round(round_id)}
+
+    def switch_batch_to_single(self, round_id, batch_id):
+        """One tap in a draft auto round: screen a batch photo as one fish instead."""
+        bid = str(batch_id)
+        if not BATCH_ID_RE.match(bid):
+            raise NotFound("Batch photo not found")
+        with self._round_lock:
+            self._check_switchable(round_id)
+            rows = [p for p, b in self._batch_photo_rows(round_id) if str(b["id"]) == bid]
+            if not rows:
+                raise NotFound("Batch photo not found")
+            raw, img = self._stored_round_photo(rows[0]["path"], round_id)
+            fish_ids = [p["fish_id"] for p in rows]
+            before = self._fish_state(round_id, fish_ids, bid)
+            gen = self._restore_gen
+        with self._pending_photo(round_id, "auto", raw=raw) as pend:
+            self._check_not_restored(gen)
+            result = pipeline.process_photo(img, pend.t, self.screener, pend.ann_tmp)
+            with self._round_lock:
+                self._recheck_switch(pend, round_id, fish_ids, before, bid)
+                old_paths = self._photo_paths(fish_ids)
+                ann = pend.place_annotation(result["annotated"])
+                with self.db.transaction():
+                    for fid in fish_ids:
+                        self._drop_fish(fid)
+                    self.db.run("DELETE FROM batch_checks WHERE round_id = ? AND batch_id = ?", (round_id, bid))
+                    fish = self._insert_single_fish(round_id, result, pend.stamp, raw, ann)
+                pend.keep = True
+                self._unlink_if_unreferenced(old_paths, round_id)
+                return {"mode": "single", "fish": fish, "round": self.get_round(round_id)}
 
     def _find_capture(self, round_id, capture_id):
         """Locate an existing single or batch capture in `round_id` by its capture_id."""
@@ -1137,8 +1381,9 @@ class Services:
         batch_only = (mode == "batch") or (mode == "auto" and len(fish) > 0 and len(single_fish) == 0)
 
         h = health.pond_status([f["status"] for f in single_fish], t)
-        weights = [w for w in (_first(f["scale_weight_g"], f["est_weight_g"]) for f in fish) if w is not None]
-        ks = [f["k"] for f in fish if f["k"] is not None]
+        measured = fish if mode == "batch" else single_fish  # batch-counted fish are not a size sample
+        weights = [w for w in (_first(f["scale_weight_g"], f["est_weight_g"]) for f in measured) if w is not None]
+        ks = [f["k"] for f in measured if f["k"] is not None]
         mean_k = round(sum(ks) / len(ks), 3) if ks else None
         size = harvest.size_stats(weights, t)
         count = r["fish_count_n"] or pond.get("stocked_count")
@@ -1159,7 +1404,7 @@ class Services:
         a = {
             "health": h, "readiness": ready, "growth": growth,
             "summary": {"n_fish": len(fish), "n_screened": sum(1 for f in single_fish if f["cls"]),
-                        "tilapia_count": len(fish),
+                        "single_fish_count": len(single_fish), "tilapia_count": len(batch_fids),
                         "n_measured": len(weights), "avg_weight_g": size["mean_weight_g"],
                         "biomass_kg": biomass, "count_used": count, "cv": size["cv"],
                         "share_at_target": size["share_at_target"], "mean_k": mean_k, "classes": classes,

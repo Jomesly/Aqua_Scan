@@ -187,7 +187,10 @@ def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45,
         elif found is None:
             found = len(raw_fish)
         pp = counting.postprocess(raw_fish, [], w_img, h_img, group_photo=True)  # declared group: keep small fish
-        fish = pp["fish"][:MAX_BATCH_FISH]
+        fish = pp["fish"]
+        if len(fish) < 2:  # a group has two or more fish: clean-up may not reduce it to one by dropping a partial fish
+            fish = fish + [f for f in pp["suppressed"] if f["suppress_reason"] == "fragment"]
+        fish = fish[:MAX_BATCH_FISH]
         if not fish:
             reasons.append(f"No tilapia found above the batch threshold ({seg_conf:.0%}): "
                            "spread the fish out on a plain surface and retake.")
@@ -237,6 +240,79 @@ def process_batch_photo(img, t, segmenter, annotated_path, seg_conf=0.45,
                "status": STATUS_COUNTED} for f in out]
     return {"ok": True, "fish_count": len(public), "fish": public, "annotated": annotated, "reasons": reasons,
             "quality": q, "inference_ms": inference_ms}
+
+
+# ------------------------------------------------------------------ automatic single-vs-batch mode
+AUTO_HEALTHY_CONF = 0.45
+AUTO_DEFECT_CONF = 0.45
+AUTO_DEFECT_MAX_CONF = 0.55
+AUTO_HEALTHY_AREA_RATIO = 0.30
+AUTO_MAX_SEG_OVERRIDE = 4
+
+
+def _box_area_ratio(det, img_area):
+    box = det.get("box") if isinstance(det, dict) else None
+    if not box or len(box) < 4:
+        return 0.0
+    w = max(0.0, float(box[2]) - float(box[0]))
+    h = max(0.0, float(box[3]) - float(box[1]))
+    return (w * h) / img_area
+
+
+def decide_auto_mode(seg_boxes, scr_dets, img_width, img_height):
+    """Deterministic single-fish vs. batch-photo decision for auto-photo uploads.
+
+    `seg_boxes` are the segmenter's boxes after NMS, before the duplicate clean-up done for counting.
+    """
+    seg_count = len(seg_boxes)
+    if seg_count <= 1:
+        return "single"
+
+    img_area = max(1.0, float(img_width) * float(img_height))
+    healthy_dets = [d for d in scr_dets if d.get("cls") == HEALTHY and float(d.get("conf", 0.0)) >= AUTO_HEALTHY_CONF]
+    defect_dets = [d for d in scr_dets if d.get("cls") != HEALTHY and float(d.get("conf", 0.0)) >= AUTO_DEFECT_CONF]
+
+    # One confident whole-fish box filling the frame: the extra segments are parts of the same fish.
+    if (len(healthy_dets) == 1
+            and _box_area_ratio(healthy_dets[0], img_area) >= AUTO_HEALTHY_AREA_RATIO
+            and seg_count <= AUTO_MAX_SEG_OVERRIDE):
+        return "single"
+
+    # A clear lesion and no healthy fish: a close-up of one sick fish.
+    if (defect_dets
+            and max(float(d.get("conf", 0.0)) for d in defect_dets) >= AUTO_DEFECT_MAX_CONF
+            and not healthy_dets
+            and seg_count <= AUTO_MAX_SEG_OVERRIDE):
+        return "single"
+
+    return "batch"
+
+
+def process_auto_photo(img, t, screener, segmenter, annotated_path, seg_conf=0.45):
+    """Run segmenter and screener once each on one decoded photo, choose single vs. batch, annotate only the winner."""
+    q = quality.assess(img)
+    if segmenter is None or not segmenter.available:
+        return {"mode": "single", "single": process_photo(img, t, screener, annotated_path, q=q)}
+
+    ts = time.perf_counter()
+    seg_fish, found = _predict_seg(segmenter, img, seg_conf)
+    seg_ms = (time.perf_counter() - ts) * 1000.0
+    dets, screen_ms = None, 0.0
+    if screener.available:
+        ts = time.perf_counter()
+        dets = screener.predict(img, t.det_conf)
+        screen_ms = (time.perf_counter() - ts) * 1000.0
+
+    mode = decide_auto_mode([f["box"] for f in seg_fish], dets or [], img.shape[1], img.shape[0])
+    if mode == "batch":
+        result = process_batch_photo(img, t, segmenter, annotated_path, seg_conf=seg_conf,
+                                     raw_fish=seg_fish, found=found, q=q, seg_ms=seg_ms)
+    else:
+        result = process_photo(img, t, screener, annotated_path, dets=dets, q=q, screen_ms=screen_ms)
+    draw_ms = result["inference_ms"]["total"]
+    result["inference_ms"] = {"segment": round(seg_ms, 1), "screen": round(screen_ms, 1),
+                              "total": round(max(draw_ms, seg_ms + screen_ms), 1)}
+    return {"mode": mode, mode: result}
 
 
 # ------------------------------------------------------------------ Smart Capture (auto-detect)

@@ -5,7 +5,7 @@ import { formatCountDiff } from '../lib/counting';
 import { Button } from './ui';
 
 /**
- * Inline hand-count input for a group photo (draft or completed round).
+ * Inline hand-count input for a batch photo (draft or completed round).
  * Saves on blur, Enter, or clicking Save and shows live System vs. Hand diff.
  */
 export default function HandCount({ roundId, batch, onRound, onAnnounce }) {
@@ -42,8 +42,8 @@ export default function HandCount({ roundId, batch, onRound, onAnnounce }) {
       setTimeout(() => setJustSaved(false), 1800);
       onAnnounce?.(
         parsed === null
-          ? `Hand count cleared for group photo ${batch.n}.`
-          : `Hand count saved for group photo ${batch.n}: ${formatCountDiff(systemCount, parsed)}.`,
+          ? `Hand count cleared for batch photo ${batch.n}.`
+          : `Hand count saved for batch photo ${batch.n}: ${formatCountDiff(systemCount, parsed)}.`,
       );
     } catch (ex) {
       setErr(ex.message);

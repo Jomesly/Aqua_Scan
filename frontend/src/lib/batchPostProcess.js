@@ -11,7 +11,7 @@ export const MAX_BATCH_FISH = 50;
 export const BATCH_CLASS = 'Tilapia';
 export const STATUS_COUNTED = 'Counted';
 /** Shown wherever a batch round would otherwise carry a health verdict. */
-export const BATCH_SCREENING_NOTE = 'Batch photos count tilapia only. Visual lesion screening is done in Single fish mode.';
+export const BATCH_SCREENING_NOTE = 'Batch photos count tilapia only. Visual lesion screening runs automatically on single-fish photos.';
 
 const unitConf = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
 

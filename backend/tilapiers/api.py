@@ -271,6 +271,26 @@ async def capture_photo(
     return await run_in_threadpool(call, svc(request).capture_photo, round_id, data, force_mode)
 
 
+@router.post("/rounds/{round_id}/auto-photo")
+async def upload_auto_photo(round_id: int, request: Request, file: UploadFile = File(...), _=Depends(current_user)):
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "Photo is larger than 20 MB.")
+    if not data:
+        raise HTTPException(400, "That file is empty.")
+    return await run_in_threadpool(call, svc(request).upload_auto_photo, round_id, data)
+
+
+@router.post("/fish/{fish_id}/switch-to-batch")
+async def switch_fish_to_batch(fish_id: int, request: Request, _=Depends(current_user)):
+    return await run_in_threadpool(call, svc(request).switch_fish_to_batch, fish_id)
+
+
+@router.post("/rounds/{round_id}/batches/{batch_id}/switch-to-single")
+async def switch_batch_to_single(round_id: int, batch_id: str, request: Request, _=Depends(current_user)):
+    return await run_in_threadpool(call, svc(request).switch_batch_to_single, round_id, batch_id)
+
+
 class RerouteIn(BaseModel):
     mode: Literal["single", "batch"]
 

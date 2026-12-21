@@ -295,7 +295,7 @@ def test_mixed_auto_round_health_counts_single_fish_captures_only(capture_client
 
     assessment = capture_client.get(capture_url).json()["assessment"]
     summary = assessment["summary"]
-    assert (summary["n_fish"], summary["tilapia_count"], summary["n_screened"]) == (3, 3, 1)
+    assert (summary["n_fish"], summary["tilapia_count"], summary["n_screened"]) == (3, 2, 1)
     assert summary["status_counts"]["Counted"] == 2
     assert summary["classes"]["Skin erosion"] == 1
     # The two counted fish are not in the health denominator: 1 of 1 screened fish, not 1 of 3.

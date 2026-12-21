@@ -31,7 +31,7 @@ def _body_limit(path):
     if (
         (path.startswith("/api/fish/") and "/photos/" in path)
         or path.endswith("/batch-photo")
-        or (path.startswith("/api/rounds/") and path.endswith("/capture"))
+        or (path.startswith("/api/rounds/") and path.endswith(("/capture", "/auto-photo")))
     ):
         return MAX_PHOTO_BYTES + MULTIPART_OVERHEAD
     return DEFAULT_MAX_BODY

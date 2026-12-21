@@ -62,18 +62,20 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await expectCountingView(app);
       await expectAccessible(app);
 
-      app.once('dialog', (dialog) => dialog.accept());
-      await app.getByRole('button', { name: /^Finish/ }).click();
+      await app.getByRole('button', { name: /^Save & finish/ }).click();
+      const finishDialog = app.getByRole('dialog');
+      await expect(finishDialog).toBeVisible();
+      await finishDialog.getByRole('button', { name: 'Save & finish' }).click();
       const completed = app.getByRole('region', { name: 'Batch photos' });
       await expect(completed.getByText(answer, { exact: true }).first()).toBeVisible();
       await expectNumberedTilapia(completed, batch.fish[0].seg_conf);
-      await expect(completed.getByRole('button', { name: /Delete group photo/ })).toHaveCount(0);
+      await expect(completed.getByRole('button', { name: /Delete (?:group photo|batch)/i })).toHaveCount(0);
       await expectCountingView(app);
       await expectAccessible(app);
 
       await openRoute(app, `/ponds/${pond.id}`, app.getByRole('heading', { name: pond.name, exact: true }));
       await expect(app.getByText('Health: Count only', { exact: true }).first()).toBeVisible();
-      await expect(app.getByText(answer, { exact: true })).toBeVisible();
+      await expect(app.getByText(answer, { exact: true }).first()).toBeVisible();
       await expectCountingView(app);
     });
   });
@@ -82,7 +84,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
 test('new rounds default to auto-detect with no upfront capture mode picker', async ({ app }) => {
   await app.setViewportSize({ width: 1280, height: 800 });
   const pond = await apiJSON(app.request, 'post', '/ponds', { data: { name: 'Auto default pond' } });
-  const start = app.getByRole('button', { name: 'Start round' });
+  const start = app.getByRole('button', { name: 'Start scanning' });
   await openRoute(app, `/sample?pond=${pond.id}`, start);
   await expect(app.getByRole('radiogroup', { name: 'Capture mode' })).toHaveCount(0);
   await start.click();
@@ -90,7 +92,7 @@ test('new rounds default to auto-detect with no upfront capture mode picker', as
   const [, id] = new URL(app.url()).pathname.match(/^\/rounds\/(\d+)$/);
   const round = await apiJSON(app.request, 'get', `/rounds/${id}`);
   expect(round.capture_mode).toBe('auto');
-  await expect(app.getByText('Auto-detect (single fish or group photo)', { exact: true })).toBeVisible();
+  await expect(app.getByRole('region', { name: 'Take or choose photo' })).toBeVisible();
 });
 
 test('completed legacy batches show the raw photo and segmenter confidence', async ({ app }) => {

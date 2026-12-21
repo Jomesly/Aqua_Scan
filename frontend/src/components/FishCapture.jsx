@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
-import { Camera, Images, Loader2, RotateCcw, Ruler, Scale, Trash2, TriangleAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  ArrowLeftRight, Camera, Droplet, Eraser, Loader2, RotateCcw, Ruler, Scale, ShieldCheck, Trash2, TriangleAlert,
+} from 'lucide-react';
 import { ActionMenu, Button, Card, Disclosure } from './ui';
 import { ApiImage } from './ApiMedia';
 import { ClassBadge, HealthBadge } from './Status';
+import { EASE_OUT } from './Motion';
 import { api } from '../lib/api';
 import { fmtNum } from '../lib/format';
 
-export function PhotoSlot({ fish, side, onDone, onBusyChange, onAnnounce, disabled, inputRef }) {
+function PhotoSlot({ fish, side, onDone, onBusyChange, onAnnounce, disabled }) {
   const photo = fish.photos.find((p) => p.side === side);
   const [busy, setBusy] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -62,14 +66,14 @@ export function PhotoSlot({ fish, side, onDone, onBusyChange, onAnnounce, disabl
       ) : (
         <span className="ph-inner"><Camera size={26} aria-hidden="true" /><span>Side {side}</span><small>Tap to take photo</small></span>
       )}
-      {busy && <span className="photo-busy"><Loader2 size={22} className="spin" aria-hidden="true" />Checking and screening…</span>}
+      {busy && <span className="photo-busy"><span className="photo-busy-beam" aria-hidden="true" /><Loader2 size={22} className="spin" aria-hidden="true" />Checking photo…</span>}
     </>
   );
 
   return (
     <div className={`photo-slot ${photo ? (photo.ok ? 'ok' : 'bad') : ''}`}>
       <label htmlFor={id} className="photo-drop">
-        <input ref={inputRef} id={id} type="file" accept="image/*" capture="environment" onChange={uploadFromInput} disabled={busy || disabled} />
+        <input id={id} type="file" accept="image/*" capture="environment" onChange={uploadFromInput} disabled={busy || disabled} />
         {previewBody}
       </label>
       {photo && (
@@ -93,7 +97,7 @@ const photoReasons = (p) => (p.reasons.some((r) => RETIRED_BOARD_REASONS.some((x
   : p.reasons.join(' '));
 
 /** Photo-check results for both sides, spanning the full card width under the photo tiles. */
-export function PhotoChecks({ fish }) {
+function PhotoChecks({ fish }) {
   const failed = ['A', 'B'].map((side) => fish.photos.find((p) => p.side === side)).filter((p) => p && !p.ok);
   const notes = fish.photos.filter((p) => p.ok && p.reasons.length > 0);
   if (!failed.length && !notes.length) return null;
@@ -111,7 +115,7 @@ export function PhotoChecks({ fish }) {
 }
 
 /** Size and condition from the manual ruler and scale values (photo values only on rounds from the board era). */
-export function Measure({ fish }) {
+function Measure({ fish }) {
   const length = fish.ruler_length_cm ?? fish.length_cm;
   const weight = fish.scale_weight_g ?? fish.est_weight_g;
   if (length == null && weight == null) return null;
@@ -125,12 +129,56 @@ export function Measure({ fish }) {
   );
 }
 
+const VERDICTS = {
+  Healthy: {
+    title: 'Healthy tilapia', tone: 'good', Icon: ShieldCheck,
+    guide: 'No skin problems were seen. Keep up your usual pond care.',
+  },
+  'Skin erosion': {
+    title: 'Skin erosion found', tone: 'critical', Icon: Eraser,
+    guide: 'Look closely at this fish and its pond mates, and ask a fish health officer if more fish show it.',
+  },
+  'Red sores': {
+    title: 'Red sores found', tone: 'critical', Icon: Droplet,
+    guide: 'Separate this fish if you can, check the water, and ask a fish health officer for advice.',
+  },
+};
+
+/** The single-fish answer in plain words, with how sure the check is as a bar that fills in. */
+function Verdict({ cls, conf }) {
+  const reduce = useReducedMotion();
+  const v = VERDICTS[cls];
+  if (!v) return null;
+  const pct = conf != null ? Math.round(conf * 100) : null;
+  return (
+    <div className={`verdict tone-${v.tone}`}>
+      <div className="verdict-head">
+        <span className="verdict-icon" aria-hidden="true"><v.Icon size={22} /></span>
+        <h3 className="verdict-title">{v.title}</h3>
+      </div>
+      {pct != null && (
+        <div className="verdict-sure">
+          <span className="verdict-sure-label">How sure: {pct}%</span>
+          <span className="verdict-bar" aria-hidden="true">
+            <motion.span
+              className="verdict-bar-fill"
+              initial={reduce ? false : { scaleX: 0 }}
+              animate={{ scaleX: Math.min(1, Math.max(0, conf)) }}
+              transition={{ duration: 0.7, ease: EASE_OUT, delay: 0.1 }}
+            />
+          </span>
+        </div>
+      )}
+      <p className="verdict-guide">{v.guide}</p>
+    </div>
+  );
+}
+
 export default function FishCapture({
-  fish, onChange, onDelete, onAnnounce, showSideBPrompt = false, onReroute, rerouting = false,
+  fish, onChange, onDelete, onAnnounce, onSwitchToBatch, switchingToBatch = false, highlight = false, plain = false,
 }) {
   const [vals, setVals] = useState({ scale_weight_g: fish.scale_weight_g ?? '', ruler_length_cm: fish.ruler_length_cm ?? '' });
   const [busySides, setBusySides] = useState({ A: false, B: false });
-  const sideBRef = useRef(null);
   const uploading = busySides.A || busySides.B;
   const setSideBusy = (side, isBusy) =>
     setBusySides((prev) => (prev[side] === isBusy ? prev : { ...prev, [side]: isBusy }));
@@ -143,43 +191,42 @@ export default function FishCapture({
     fish.scale_weight_g != null && `${fmtNum(fish.scale_weight_g, 0)} g`,
     fish.ruler_length_cm != null && `${fmtNum(fish.ruler_length_cm)} cm`,
   ].filter(Boolean).join(' · ') || 'Scale weight, ruler length';
-
-  const sideA = fish.photos.find((p) => p.side === 'A');
-  const sideB = fish.photos.find((p) => p.side === 'B');
-  const needsSideB = showSideBPrompt && Boolean(sideA?.ok) && !sideB && !uploading;
-  const captureId = sideA?.capture?.id;
-
   return (
-    <Card id={`fish-${fish.id}`} className="fish-card" title={`Fish ${fish.code}`}
+    <Card id={`fish-${fish.id}`} className={`fish-card ${highlight ? 'is-latest' : ''}`} title={`Fish ${fish.code}`}
       actions={<ActionMenu label={`More for fish ${fish.code}`} items={[{ label: 'Remove fish', icon: Trash2, danger: true, onClick: onDelete }]} />}>
-      {needsSideB && (
-        <div className="smart-sideb-banner" role="status">
-          <div>
-            <strong>1 fish detected — Add Side B (other side) photo</strong>
-            <p className="xs muted">Flip the fish over so both sides are screened together.</p>
-          </div>
-          <Button type="button" className="primary sm" icon={Camera} onClick={() => sideBRef.current?.click()}>
-            Add Side B photo
-          </Button>
-        </div>
-      )}
       <div className="photo-pair">
-        <PhotoSlot fish={fish} side="A" onDone={(r) => onChange(r.fish)} onBusyChange={(b) => setSideBusy('A', b)} onAnnounce={onAnnounce} />
-        <PhotoSlot fish={fish} side="B" inputRef={sideBRef} onDone={(r) => onChange(r.fish)} onBusyChange={(b) => setSideBusy('B', b)} onAnnounce={onAnnounce} />
+        <PhotoSlot fish={fish} side="A" onDone={(r) => onChange(r.fish)} onBusyChange={(b) => setSideBusy('A', b)} onAnnounce={onAnnounce} disabled={switchingToBatch} />
+        <PhotoSlot fish={fish} side="B" onDone={(r) => onChange(r.fish)} onBusyChange={(b) => setSideBusy('B', b)} onAnnounce={onAnnounce} disabled={switchingToBatch} />
       </div>
       <PhotoChecks fish={fish} />
       {!uploading && fish.photos.some((p) => p.ok) && (
         <div className="fish-result">
-          <div className="row wrap gap-s">
-            <ClassBadge cls={fish.cls} conf={fish.conf} />
-            <HealthBadge value={fish.status} />
-            {fish.sides < 2 && <span className="tag warn">{fish.sides} of 2 photos</span>}
-          </div>
+          <Verdict cls={fish.cls} conf={fish.conf} />
+          {/* Automatic rounds show the plain verdict only; the stored labels and reasons stay one tap away. */}
+          {(!plain || !VERDICTS[fish.cls]) && (
+            <div className="row wrap gap-s">
+              <ClassBadge cls={fish.cls} conf={fish.conf} />
+              <HealthBadge value={fish.status} />
+              {fish.sides < 2 && <span className="tag warn">{fish.sides} of 2 photos</span>}
+            </div>
+          )}
           <Measure fish={fish} />
-          {fish.reasons.length > 0 && <ul className="reasons">{fish.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+          {fish.reasons.length > 0 && (plain ? (
+            <Disclosure card={false} className="tech-details" summary="Technical details">
+              <div className="row wrap gap-s"><ClassBadge cls={fish.cls} conf={fish.conf} /><HealthBadge value={fish.status} /></div>
+              <ul className="reasons">{fish.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+            </Disclosure>
+          ) : <ul className="reasons">{fish.reasons.map((r) => <li key={r}>{r}</li>)}</ul>)}
         </div>
       )}
-      <Disclosure card={false} className="manual" summary="Manual measurements (optional)" meta={manualMeta}>
+      {onSwitchToBatch && (
+        <div className="row wrap gap-s mode-switch-row">
+          <Button className="sm switch-pill" icon={ArrowLeftRight} busy={switchingToBatch} disabled={uploading} onClick={onSwitchToBatch}>
+            Multiple fish? Count as batch
+          </Button>
+        </div>
+      )}
+      <Disclosure card={false} className="manual" summary="Add weight & length (optional)" meta={manualMeta}>
         <div className="form-grid two compact">
           <label className="field">
             <span className="label-text"><Scale size={14} aria-hidden="true" /> Scale weight (g)</span>
@@ -193,15 +240,6 @@ export default function FishCapture({
           </label>
         </div>
       </Disclosure>
-      {onReroute && captureId && !sideB && (
-        <div className="smart-override">
-          <span className="xs subtle">Not right?</span>
-          <Button type="button" className="ghost sm" icon={Images} busy={rerouting}
-            onClick={() => onReroute(captureId, 'batch')}>
-            Switch to group photo
-          </Button>
-        </div>
-      )}
     </Card>
   );
 }

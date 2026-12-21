@@ -15,7 +15,7 @@ INSUFFICIENT = "Insufficient data"
 # Batch photo rounds identify and count tilapia only: no lesion screening, so no pond health verdict.
 COUNT_ONLY = "Count only"
 COUNTED = "Counted"
-BATCH_NOTE = "Counted in a batch photo. Visual lesion screening is done in Single fish mode."
+BATCH_NOTE = "Counted in a batch photo. Visual lesion screening runs automatically on single-fish photos."
 BATCH_READINESS_NOTE = ("Readiness cutoffs met. Batch photos count tilapia only: screen fish in a Single fish "
                         "round before harvest.")
 HEALTHY = "Healthy"
@@ -91,9 +91,10 @@ def count_only_assessment(a, capture_mode="batch"):
     """
     a = dict(a or {})
     s = dict(a.get("summary") or {})
-    n = int(s.get("n_fish") or 0)
+    n = int(s.get("n_fish") or 0)  # every fish of a count-only round was counted from a batch photo
     a["health"] = {"status": COUNT_ONLY, "n": 0, "watch_share": None, "refer_count": 0, "screened_share": 0.0}
-    s.update({"n_screened": 0, "tilapia_count": n, "classes": {c: 0 for c in CLASSES}, "status_counts": {COUNTED: n}})
+    s.update({"n_screened": 0, "tilapia_count": n, "single_fish_count": 0,
+              "classes": {c: 0 for c in CLASSES}, "status_counts": {COUNTED: n}})
     a["summary"] = s
     r = dict(a.get("readiness") or {})
     if r.get("notes"):  # a batch round has no health verdict, so no note may repeat one (v1.1.0 snapshots included)
@@ -101,3 +102,12 @@ def count_only_assessment(a, capture_mode="batch"):
         a["readiness"] = r
     a["capture_mode"] = capture_mode
     return a
+
+
+def split_counts(a):
+    """Snapshots saved before v2.3 counted every fish as `tilapia_count`: split them into batch and single fish."""
+    s = (a or {}).get("summary") or {}
+    if "single_fish_count" in s or "tilapia_count" not in s:
+        return a
+    counted = int((s.get("status_counts") or {}).get(COUNTED) or 0)
+    return {**a, "summary": {**s, "tilapia_count": counted, "single_fish_count": int(s.get("n_fish") or 0) - counted}}

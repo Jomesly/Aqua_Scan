@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, LogIn, Scale, ShieldCheck, Sprout } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { FishMark, ThemeToggle } from '../components/Shell';
 import { Button, Field, Notice, PasswordInput } from '../components/ui';
+import { EASE_OUT, SPRING_PRESS, TAP } from '../components/Motion';
 import { useAuth } from '../lib/auth';
 
 function safeNext(raw) {
@@ -20,6 +22,7 @@ export default function Login() {
   const [fieldErrors, setFieldErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const reduce = useReducedMotion();
   const next = safeNext(params.get('next'));
 
   if (user) return <Navigate to={next} replace />;
@@ -50,7 +53,8 @@ export default function Login() {
 
   return (
     <div className="login-wrap">
-      <aside className="login-panel" aria-label="About Tilapiers">
+      <motion.aside className="login-panel" aria-label="About Tilapiers"
+        initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.6, ease: EASE_OUT }}>
         <div className="login-panel-brand">
           <span className="brand-mark lg"><FishMark size={46} /></span>
           <span>Tilapiers</span>
@@ -64,11 +68,13 @@ export default function Login() {
           </ul>
         </div>
         <p className="login-panel-foot">CS 401 – Thesis 2 · College of Computer Studies, Technological Institute of the Philippines, with BFAR</p>
-      </aside>
+      </motion.aside>
       <main className="login-main">
         <Link to="/welcome" className="back-link login-back"><ArrowLeft size={16} aria-hidden="true" />Product overview</Link>
         <div className="login-theme"><ThemeToggle /></div>
-        <div className="login-card">
+        <motion.div className="login-card"
+          initial={reduce ? false : { opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, ease: EASE_OUT, delay: 0.08 }}>
           <div className="login-brand">
             <span className="brand-mark lg"><FishMark size={46} /></span>
             <span>Tilapiers</span>
@@ -102,15 +108,15 @@ export default function Login() {
               <p className="subtle">Demo account. Tap it to fill in the form:</p>
               <div className="row wrap">
                 {system.demo_accounts.map((a) => (
-                  <button key={a.username} type="button" className="btn sm"
+                  <motion.button key={a.username} type="button" className="btn sm" whileTap={TAP} transition={SPRING_PRESS}
                     onClick={() => { setForm({ username: a.username, password: a.password }); setFieldErrors({}); setError(null); }}>
                     Operator
-                  </button>
+                  </motion.button>
                 ))}
               </div>
             </div>
           )}
-        </div>
+        </motion.div>
         <p className="subtle login-foot">CS 401 – Thesis 2 · College of Computer Studies, Technological Institute of the Philippines, with BFAR</p>
       </main>
     </div>
